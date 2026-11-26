@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="TROLLBIN — минималистичный архив карточек, паст и комментариев в красном оформлении." />
+  <title>TROLLBIN // Minimal Red</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- Левое выдвижное меню -->
+  <div id="drawerBackdrop" class="drawer-backdrop"></div>
+  <aside id="drawer" class="drawer">
+    <div class="row-between">
+      <strong>MENU</strong>
+      <button id="closeDrawerBtn" type="button">X</button>
+    </div>
+    <button class="nav-btn active" type="button" data-section="home">home</button>
+    <button class="nav-btn" type="button" data-section="add">add past</button>
+    <button class="nav-btn" type="button" data-section="info">information</button>
+  </aside>
+
+  <!-- Шапка -->
+  <header>
+    <div class="header-left">
+      <button id="openDrawerBtn" type="button">☰ menu</button>
+      <a href="index.html" class="brand-link"><strong>TROLLBIN</strong></a>
+    </div>
+    <div id="authHeader"></div>
+  </header>
+
+  <main>
+    <!-- Раздел HOME -->
+    <section id="sec-home" class="section active">
+      <div id="homeHeroBlock">
+        <pre class="ascii-troll" aria-label="Красный троллфейс d1agnoz">⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣤⣤⣤⣤⣤⣴⡶⠶⠶⠶⠶⠶⠶⠶⠶⠤⠤⢤⣤⣤⣤⣤⣤⣄⣀⣀⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⢀⣴⠟⠋⠀⠀⠀⠀⢀⣀⠤⠖⠚⢉⣉⣉⣉⣉⣀⠀⠀⠀⠀⠀⠀⠈⠉⠩⠛⠛⠛⠻⠷⣦⣄⡀⠀⠀⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⣠⡿⠋⠀⠀⠀⣀⠤⠒⣉⠤⢒⣊⡉⠠⠤⠤⢤⡄⠈⠉⠉⠀⠂⠀⠀⠐⠂⠀⠉⠉⠉⠉⠂⠀⠙⠻⣶⣄⠀⠀⠀⠀
+⠀⠀⠀⠀⠀⠀⣰⡿⠁⠀⠀⠀d1agnoz⠊⢀⠔⣫⠔⠊⠁⠀⠀⠀⠀⠀⠀⠙⡄⠀⠀⠀⠀⠀⠘⣩⠋⠀⠀⠀⠉⠳⣄⠀⠀⠀⠈⢻⡇⠀⠀⠀
+⠀⠀⠀⠀⠀⣰⡿⠁⠀⠀⠀⠀⠀⠁⠜⠁⣀⣤⣶⣶⣶⣤⣤⣀⠀⠃⠀⠀⠀⠀⠀⠀⠁⠀⠀⠀⠀⠈⠈⠆⠀⠀⠀⠸⣧⡀⠀⠀
+⠀⠀⠀⣠⣾⣿⣥⠤⢄⡀⠀⢠⣤⠔⢠⣾⣿⣿⣿⣿⣿⣯⣄⡈⠙⢿⣦⠀⠀⠀⠀⡀⢀⣤⣶⣿⣿⣿⣿⣿⣦⠀⣀⣀⣀⣀⡙⢿⣦⡀
+⠀⣠⡾⣻⠋⢀⣠⣴⠶⠾⢶⣤⣄⡚⠉⠉⠉⠁⣠⣼⠏⠉⠙⠛⠷⡾⠛⠀⠀⠀⠘⠛⢿⡟⠛⠋⠉⠉⠉⠁⠀⠀⠀⠀⠀⠦⣝⠦⡙⣿
+⢰⡟⠁⡇⢠⣾⠋⠀⠀⣼⣄⠉⠙⠛⠷⠶⠶⠿⠋⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢸⣇⠀⠀⠀⠠⣦⣄⣴⡾⢛⡛⠻⠷⠘⡄⢸⣿
+⢸⡇⠀⡇⢸⣇⢀⣤⣴⣿⠻⠷⣦⣄⣀⠀⠀⠀⢀⡀⠀⣀⠰⣤⡶⠶⠆⠀⠀⠀⠀⠀⠈⠛⢿⣦⣄⠀⠈⠉⠉⠁⢸⣇⠀⠀⣠⠃⢸⣿
+⢸⣿⡀⢇⠘⣿⡌⠁⠈⣿⣆⠀⠀⠉⢻⣿⣶⣦⣤⣀⡀⠀⠀⢻⣦⠰⡶⠿⠶⠄⠀⠀⠀⣠⣾⠿⠟⠓⠦⡄⠀⢀⣾⣿⡇⢈⠡⠔⣿⡟
+⠀⠙⢿⣌⡑⠲⠄⠀⠀⠙⢿⣿⣶⣦⣼⣿⣄⠀⠈⠉⠛⠻⣿⣶⣯⣤⣀⣀⡀⠀⠘⠿⠾⠟⠁⠀⠀⢀⣀⣤⣾⣿⢿⣿⣇⠀⠀⣼⡟⠀
+⠀⠀⠀⠹⣿⣇⠀⠀⠀⠀⠈⢻⣦⠈⠙⣿⣿⣷⣶⣤⣄⣠⣿⠁⠀⠈⠉⠙⢻⡟⠛⠻⠿⣿⠿⠛⠛⢻⣿⠁⢈⣿⣨⣿⣿⠀⢰⡿⠀⠀
+⠀⠀⠀⠀⠈⢻⣇⠀⠀⠀⠀⠀⠙⢷⣶⡿⠀⠈⠙⠛⠿⣿⣿⣶⣶⣦⣤⣤⣼⣧⣤⣤⣤⣿⣦⣤⣤⣶⣿⣷⣾⣿⣿⣿⡟⠀⢸⡇⠀⠀
+⠀⠀⠀⠀⠀⠈⢿⣦⠀⠀⠀⠀⠀⠀⠙⢷⣄⡀⠀⠀⢀⣿⠁⠉⠙⠛⠻⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇⠀⢸⣷⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠙⢷⣄⠀⢀⡀⠀⣀⡀⠈⠻⢷⣦⣾⡃⠀⠀⠀⠀⠀⢸⡇⠀⠀⠀⢹⡟⠉⠉⣿⠏⢡⣿⠃⣾⣷⡿⠁⠀⠘⣿⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⢷⣤⣉⠒⠤⣉⠓⠦⣀⡈⠉⠛⠿⠶⢶⣤⣤⣾⣧⣀⣀⣀⣿⣄⣠⣼⣿⣤⣿⠷⠾⠟⠋⠀⠀⠀⠀⣿⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠿⣶⣄⡉⠒⠤⢌⣑⠲⠤⣀⡀⠀⠀⠀⠈⠍⠉⠉⠉⠉⠉⠁⠀⠀⠀⠀⠀⣠⠏⠀⢰⠀⠀⣿⡄⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠛⠿⢷⣦⣄⡉⠑⠒⠪⠭⢄⣀⣀⠀⠐⠒⠒⠒⠒⠀⠀⠐⠒⠊⠉⠀⢀⡠⠚⠀⠀⢸⡇⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠻⢷⣄⡀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠉⠉⠉⠓⠒⠒⠒⠊⠁⠀⠀⠀⢠⣿⠃⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠛⠛⠷⠶⣶⣦⣄⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣠⣴⠟⠁⠀⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠙⠛⠛⠷⠶⠶⠶⠶⠶⠾⠛⠛⠉⠀⠀</pre>
+        <h1 class="hero-title">TROLLBIN</h1>
+        <div class="warning-badge">WARNING: 18+ CONTENT</div>
+        <a class="official-channel" href="https://t.me/Trollbinnet" target="_blank" rel="noopener noreferrer">Official channel</a>
+
+        <input id="searchInput" class="search-box" type="text" placeholder="Поиск карточек..." />
+        <div id="pasteCounter" class="counter">Паст: 0</div>
+      </div>
+      <div id="pastesContainer"></div>
+    </section>
+
+    <!-- Раздел ADD PAST -->
+    <section id="sec-add" class="section">
+      <div class="card">
+        <h2>Добавить пасту / карточку</h2>
+        <div id="addPastNotice" class="hint" style="margin-bottom: 12px;"></div>
+        <form id="addPastForm">
+          <div class="field">
+            <label for="pasteTitle">Имя / заголовок карточки</label>
+            <input id="pasteTitle" type="text" required placeholder="Например: Troll #01" />
+          </div>
+          <div class="field">
+            <label for="pasteImg">Ссылка на фото (или оставь пустым)</label>
+            <input id="pasteImg" type="url" placeholder="https://..." />
+          </div>
+          <div class="field">
+            <label for="pasteContent">Текст / описание</label>
+            <textarea id="pasteContent" required placeholder="Информация..."></textarea>
+          </div>
+          <button type="submit">Опубликовать</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- Раздел INFORMATION -->
+    <section id="sec-info" class="section">
+      <div class="card">
+        <h2>Information</h2>
+        <p class="card-text">TROLLBIN — минималистичный архив карточек с красным акцентом.
+- Регистрация и смена пароля требуют минимум 8 символов.
+- Нажми на ник или аватарку пользователя в пасте или комментариях, чтобы открыть его профиль.
+- Удалять карточки и свои комментарии может только их автор.
+- Нажми на карточку пасты, чтобы открыть её в новой вкладке в развёрнутом виде.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Подвал -->
+  <footer class="site-footer">
+    <div class="footer-grid">
+      <div class="footer-col">
+        <div class="footer-title">TROLLBIN</div>
+        <p class="footer-text">Архив интернет-троллей и персонажей Telegram &amp; Discord.</p>
+      </div>
+      <div class="footer-col">
+        <div class="footer-title">КОНТАКТЫ</div>
+        <p class="footer-text">
+          По вопросам связи и жалоб:<br />
+          <a class="footer-email" href="mailto:hellcoveredinice@gmail.com">hellcoveredinice@gmail.com</a>
+        </p>
+      </div>
+      <div class="footer-col">
+        <div class="footer-title">ИНФОРМАЦИЯ</div>
+        <p class="footer-text">База данных обновляется автоматически.</p>
+        <button type="button" id="scrollTopBtn" class="scroll-top-btn">НАВЕРХ ↑</button>
+      </div>
+    </div>
+    <div class="footer-bottom">© 2026 TrollBin. Все права защищены (или нарушены).</div>
+  </footer>
+
+  <!-- Модальное окно: Вход / Регистрация -->
+  <div id="authModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="row-between">
+        <strong id="authModalTitle">Вход</strong>
+        <button id="closeAuthModal" type="button">X</button>
+      </div>
+      <form id="authForm">
+        <div id="nickField" class="field" style="display: none;">
+          <label for="authNick">Ник</label>
+          <input id="authNick" type="text" placeholder="Твой ник" />
+        </div>
+        <div class="field">
+          <label for="authEmail">Email</label>
+          <input id="authEmail" type="email" required placeholder="user@example.com" />
+        </div>
+        <div class="field">
+          <label for="authPassword">Пароль (минимум 8 символов)</label>
+          <input id="authPassword" type="password" required minlength="8" placeholder="••••••••" />
+        </div>
+        <button type="submit" id="authSubmitBtn">Войти</button>
+        <button type="button" id="toggleAuthMode">Нет аккаунта? Регистрация</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модальное окно: Кастомизация профиля -->
+  <div id="profileModal" class="modal-backdrop">
+    <div class="modal modal-wide">
+      <div class="row-between">
+        <strong>Настройки профиля</strong>
+        <button id="closeProfileModal" type="button">X</button>
+      </div>
+      <form id="profileForm">
+        <div class="field">
+          <label for="profileNick">Ник</label>
+          <input id="profileNick" type="text" required />
+        </div>
+
+        <div class="field">
+          <label for="profileAvatarFile">Аватарка (загрузить файл)</label>
+          <input id="profileAvatarFile" type="file" accept="image/*" />
+        </div>
+
+        <div class="field">
+          <label>Предпросмотр баннера</label>
+          <div id="bannerPreviewBox" class="banner-preview-box"></div>
+        </div>
+
+        <div class="field">
+          <label>Готовые баннеры</label>
+          <div id="bannerPresets" class="banner-presets"></div>
+        </div>
+
+        <div class="field">
+          <label for="profileBannerFile">Своё фото на баннер (с устройства)</label>
+          <input id="profileBannerFile" type="file" accept="image/*" />
+        </div>
+
+        <div class="field">
+          <label for="profileBannerUrl">Или ссылка на фото баннера</label>
+          <input id="profileBannerUrl" type="url" placeholder="https://..." />
+        </div>
+
+        <div class="field">
+          <label for="profileNewPass">Новый пароль (минимум 8 символов, если хочешь сменить)</label>
+          <input id="profileNewPass" type="password" minlength="8" placeholder="Оставь пустым, если не меняешь" />
+        </div>
+
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="submit">Сохранить</button>
+          <button type="button" id="resetBannerBtn">Сбросить баннер</button>
+          <button type="button" id="logoutBtn">Выйти</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="script.js"></script>
+</body>
+</html>
