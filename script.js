@@ -1,6 +1,13 @@
-const DB_KEY = "trollbin_demo_v1";
+const SUPABASE_URL = "https://hezvlveiotaxxljedkgn.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_-Ozh_iqj07nBAoBYJoaeuA_PoRevKB4";
+const SESSION_USER_KEY = "trollbin_session_user_v1";
 const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
+
+const supabaseClient =
+  window.supabase && typeof window.supabase.createClient === "function"
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+    : null;
 
 const ICON_LIKE_SVG = `
   <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -46,64 +53,127 @@ const BANNER_PRESETS = [
   }
 ];
 
-const defaultData = {
+let state = {
   users: [],
-  currentUserId: null,
-  pastes: []
+  currentUserId: loadSessionUserId(),
+  pastes: [],
+  loaded: false
 };
 
-function normalizePaste(p) {
-  return {
-    ...p,
-    views: typeof p.views === "number" && p.views >= 0 ? p.views : 0,
-    comments: Array.isArray(p.comments) ? p.comments : []
-  };
-}
-
-function normalizeUser(u) {
-  return {
-    ...u,
-    avatar: u.avatar || "",
-    banner: u.banner || BANNER_PRESETS[0].css,
-    views: typeof u.views === "number" && u.views >= 0 ? u.views : 0,
-    likes: Array.isArray(u.likes) ? u.likes : [],
-    dislikes: Array.isArray(u.dislikes) ? u.dislikes : []
-  };
-}
-
-function loadDb() {
-  try {
-    const raw = localStorage.getItem(DB_KEY);
-    if (!raw) return structuredClone(defaultData);
-    const parsed = JSON.parse(raw);
-    return {
-      users: Array.isArray(parsed.users) ? parsed.users.map(normalizeUser) : [],
-      currentUserId: parsed.currentUserId || null,
-      pastes: Array.isArray(parsed.pastes) ? parsed.pastes.map(normalizePaste) : []
-    };
-  } catch {
-    return structuredClone(defaultData);
-  }
-}
-
-let db = loadDb();
 let commentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
+let realtimeChannel = null;
 
 const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
 let openedUserId = urlParams.get("user");
 
-function saveDb() {
-  localStorage.setItem(DB_KEY, JSON.stringify(db));
+function loadSessionUserId() {
+  try {
+    return localStorage.getItem(SESSION_USER_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSessionUserId(userId) {
+  try {
+    if (userId) {
+      localStorage.setItem(SESSION_USER_KEY, userId);
+    } else {
+      localStorage.removeItem(SESSION_USER_KEY);
+    }
+  } catch {
+    // Игнорируем ошибки хранилища
+  }
+}
+
+function normalizePasteRow(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    authorNick: row.author_nick || "Unknown",
+    authorAvatar: row.author_avatar || "",
+    createdAt: row.created_at || new Date().toISOString(),
+    title: row.title || "",
+    img: row.img || "",
+    content: row.content || "",
+    views: typeof row.views === "number" && row.views >= 0 ? row.views : 0,
+    comments: Array.isArray(row.comments) ? row.comments : []
+  };
+}
+
+function normalizeUserRow(row) {
+  return {
+    id: row.id,
+    email: row.email || "",
+    password: row.password || "",
+    nick: row.nick || "Unknown",
+    avatar: row.avatar || "",
+    banner: row.banner || BANNER_PRESETS[0].css,
+    views: typeof row.views === "number" && row.views >= 0 ? row.views : 0,
+    likes: Array.isArray(row.likes) ? row.likes : [],
+    dislikes: Array.isArray(row.dislikes) ? row.dislikes : []
+  };
+}
+
+async function refreshFromSupabase() {
+  if (!supabaseClient) {
+    state.loaded = true;
+    return;
+  }
+
+  const [usersRes, pastesRes] = await Promise.all([
+    supabaseClient.from("profiles").select("*"),
+    supabaseClient.from("pastes").select("*").order("created_at", { ascending: false })
+  ]);
+
+  if (usersRes.error) {
+    console.error("Ошибка загрузки профилей:", usersRes.error);
+  } else if (Array.isArray(usersRes.data)) {
+    state.users = usersRes.data.map(normalizeUserRow);
+  }
+
+  if (pastesRes.error) {
+    console.error("Ошибка загрузки паст:", pastesRes.error);
+  } else if (Array.isArray(pastesRes.data)) {
+    state.pastes = pastesRes.data.map(normalizePasteRow);
+  }
+
+  if (state.currentUserId && !state.users.some((u) => u.id === state.currentUserId)) {
+    state.currentUserId = null;
+    saveSessionUserId(null);
+  }
+
+  state.loaded = true;
+}
+
+function subscribeRealtime() {
+  if (!supabaseClient || realtimeChannel) return;
+
+  realtimeChannel = supabaseClient
+    .channel("trollbin-live-sync")
+    .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
+      await refreshFromSupabase();
+      renderAll();
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async () => {
+      await refreshFromSupabase();
+      renderAll();
+    })
+    .subscribe((status) => {
+      if (status === "CHANNEL_ERROR") {
+        console.warn("Realtime канал недоступен — используется загрузка по запросу.");
+      }
+    });
 }
 
 function getCurrentUser() {
-  return db.users.find((u) => u.id === db.currentUserId) || null;
+  return state.users.find((u) => u.id === state.currentUserId) || null;
 }
 
 function getUserById(userId, fallbackNick = "Unknown", fallbackAvatar = "") {
-  const found = db.users.find((u) => u.id === userId);
+  const found = state.users.find((u) => u.id === userId);
   if (found) return found;
   return {
     id: userId || "unknown",
@@ -238,6 +308,10 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
   });
 });
 
+document.getElementById("scrollTopBtn").addEventListener("click", () => {
+  window.scrollTo({ top: 0, behavior: "smooth" });
+});
+
 // Авторизация и профиль
 const authModal = document.getElementById("authModal");
 const profileModal = document.getElementById("profileModal");
@@ -257,8 +331,10 @@ function openAuthModal(register = false) {
 document.getElementById("closeAuthModal").addEventListener("click", () => authModal.classList.remove("open"));
 document.getElementById("toggleAuthMode").addEventListener("click", () => openAuthModal(!isRegisterMode));
 
-document.getElementById("authForm").addEventListener("submit", (e) => {
+document.getElementById("authForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!supabaseClient) return;
+
   const email = document.getElementById("authEmail").value.trim().toLowerCase();
   const password = document.getElementById("authPassword").value;
   const nick = document.getElementById("authNick").value.trim() || email.split("@")[0];
@@ -269,11 +345,22 @@ document.getElementById("authForm").addEventListener("submit", (e) => {
   }
 
   if (isRegisterMode) {
-    if (db.users.some((u) => u.email === email)) {
+    const { data: existing, error: checkErr } = await supabaseClient
+      .from("profiles")
+      .select("id")
+      .eq("email", email)
+      .maybeSingle();
+
+    if (checkErr) {
+      alert("Ошибка проверки аккаунта: " + checkErr.message);
+      return;
+    }
+    if (existing) {
       alert("Такой email уже зарегистрирован.");
       return;
     }
-    const newUser = {
+
+    const newRow = {
       id: "u_" + Date.now(),
       email,
       password,
@@ -284,22 +371,41 @@ document.getElementById("authForm").addEventListener("submit", (e) => {
       likes: [],
       dislikes: []
     };
-    db.users.push(newUser);
-    db.currentUserId = newUser.id;
-    saveDb();
+
+    const { error: insertErr } = await supabaseClient.from("profiles").insert(newRow);
+    if (insertErr) {
+      alert("Ошибка регистрации: " + insertErr.message);
+      return;
+    }
+
+    state.currentUserId = newRow.id;
+    saveSessionUserId(newRow.id);
     e.target.reset();
     authModal.classList.remove("open");
+    await refreshFromSupabase();
     renderAll();
   } else {
-    const user = db.users.find((u) => u.email === email && u.password === password);
-    if (!user) {
+    const { data: userRow, error: loginErr } = await supabaseClient
+      .from("profiles")
+      .select("*")
+      .eq("email", email)
+      .eq("password", password)
+      .maybeSingle();
+
+    if (loginErr) {
+      alert("Ошибка входа: " + loginErr.message);
+      return;
+    }
+    if (!userRow) {
       alert("Неверный email или пароль.");
       return;
     }
-    db.currentUserId = user.id;
-    saveDb();
+
+    state.currentUserId = userRow.id;
+    saveSessionUserId(userRow.id);
     e.target.reset();
     authModal.classList.remove("open");
+    await refreshFromSupabase();
     renderAll();
   }
 });
@@ -405,6 +511,7 @@ document.getElementById("resetBannerBtn").addEventListener("click", () => {
 
 document.getElementById("profileForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!supabaseClient) return;
   const user = getCurrentUser();
   if (!user) return;
 
@@ -423,54 +530,69 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  if (newNick) user.nick = newNick;
-  if (newPass) user.password = newPass;
+  const nextNick = newNick || user.nick;
+  const nextPass = newPass || user.password;
+  const nextAvatar = avatarFile ? await compressImageToDataUrl(avatarFile, 300, 0.85) : user.avatar;
+  const nextBanner = bannerUrlInput ? bannerUrlInput : draftBannerValue;
 
-  if (avatarFile) {
-    user.avatar = await compressImageToDataUrl(avatarFile, 300, 0.85);
+  const { error: updProfileErr } = await supabaseClient
+    .from("profiles")
+    .update({
+      nick: nextNick,
+      password: nextPass,
+      avatar: nextAvatar,
+      banner: nextBanner
+    })
+    .eq("id", user.id);
+
+  if (updProfileErr) {
+    alert("Ошибка сохранения профиля: " + updProfileErr.message);
+    return;
   }
 
-  if (bannerUrlInput) {
-    user.banner = bannerUrlInput;
-  } else {
-    user.banner = draftBannerValue;
+  const { error: updPastesErr } = await supabaseClient
+    .from("pastes")
+    .update({
+      author_nick: nextNick,
+      author_avatar: nextAvatar
+    })
+    .eq("user_id", user.id);
+
+  if (updPastesErr) {
+    console.error("Ошибка обновления автора в пастах:", updPastesErr);
   }
 
-  db.pastes.forEach((p) => {
-    if (p.userId === user.id) {
-      p.authorNick = user.nick;
-      p.authorAvatar = user.avatar;
+  for (const p of state.pastes) {
+    if (Array.isArray(p.comments) && p.comments.some((c) => c.userId === user.id)) {
+      const updatedComments = p.comments.map((c) =>
+        c.userId === user.id ? { ...c, authorNick: nextNick, authorAvatar: nextAvatar } : c
+      );
+      await supabaseClient.from("pastes").update({ comments: updatedComments }).eq("id", p.id);
     }
-    if (Array.isArray(p.comments)) {
-      p.comments.forEach((c) => {
-        if (c.userId === user.id) {
-          c.authorNick = user.nick;
-          c.authorAvatar = user.avatar;
-        }
-      });
-    }
-  });
+  }
 
-  saveDb();
   profileModal.classList.remove("open");
+  await refreshFromSupabase();
   renderAll();
 });
 
 document.getElementById("logoutBtn").addEventListener("click", () => {
-  db.currentUserId = null;
-  saveDb();
+  state.currentUserId = null;
+  saveSessionUserId(null);
   profileModal.classList.remove("open");
   renderAll();
 });
 
-// Добавление пасты
-document.getElementById("addPastForm").addEventListener("submit", (e) => {
+// Добавление и удаление паст
+document.getElementById("addPastForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!supabaseClient) return;
   const user = getCurrentUser();
   if (!user) {
     openAuthModal(true);
     return;
   }
+
   const title = document.getElementById("pasteTitle").value.trim();
   const img = document.getElementById("pasteImg").value.trim();
   const content = document.getElementById("pasteContent").value.trim();
@@ -480,51 +602,99 @@ document.getElementById("addPastForm").addEventListener("submit", (e) => {
     return;
   }
 
-  db.pastes.unshift({
+  const newPasteRow = {
     id: "p_" + Date.now(),
-    userId: user.id,
-    authorNick: user.nick,
-    authorAvatar: user.avatar,
-    createdAt: new Date().toISOString(),
+    user_id: user.id,
+    author_nick: user.nick,
+    author_avatar: user.avatar,
+    created_at: new Date().toISOString(),
     title,
     img,
     content,
     views: 0,
     comments: []
-  });
-  saveDb();
+  };
+
+  const { error } = await supabaseClient.from("pastes").insert(newPasteRow);
+  if (error) {
+    alert("Ошибка публикации пасты: " + error.message);
+    return;
+  }
+
   e.target.reset();
   document.querySelector('.nav-btn[data-section="home"]').click();
+  await refreshFromSupabase();
   renderAll();
 });
 
-function registerPasteView(pasteId) {
+async function deletePasteById(pasteId, redirectHome = false) {
+  if (!supabaseClient || !pasteId) return;
+  const user = getCurrentUser();
+  if (!user) {
+    openAuthModal(false);
+    return;
+  }
+
+  const paste = state.pastes.find((p) => p.id === pasteId);
+  if (!paste || paste.userId !== user.id) {
+    alert("Удалять пасту может только её автор.");
+    return;
+  }
+
+  const { error } = await supabaseClient.from("pastes").delete().eq("id", pasteId).eq("user_id", user.id);
+  if (error) {
+    alert("Ошибка удаления пасты: " + error.message);
+    return;
+  }
+
+  if (redirectHome) {
+    window.location.href = "index.html";
+    return;
+  }
+
+  await refreshFromSupabase();
+  renderAll();
+}
+
+async function registerPasteView(pasteId) {
+  if (!supabaseClient) return;
   try {
     const raw = sessionStorage.getItem(VIEWED_PASTES_KEY);
     const viewed = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(viewed) || viewed.includes(pasteId)) return;
-    const paste = db.pastes.find((p) => p.id === pasteId);
+
+    const paste = state.pastes.find((p) => p.id === pasteId);
     if (!paste) return;
-    paste.views = (typeof paste.views === "number" ? paste.views : 0) + 1;
-    viewed.push(pasteId);
-    sessionStorage.setItem(VIEWED_PASTES_KEY, JSON.stringify(viewed));
-    saveDb();
+
+    const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
+    const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
+    if (!error) {
+      paste.views = nextViews;
+      viewed.push(pasteId);
+      sessionStorage.setItem(VIEWED_PASTES_KEY, JSON.stringify(viewed));
+    }
   } catch {
     // Игнорируем ошибки хранилища сессии
   }
 }
 
-function registerProfileView(userId) {
+async function registerProfileView(userId) {
+  if (!supabaseClient) return;
   try {
     const raw = sessionStorage.getItem(VIEWED_PROFILES_KEY);
     const viewed = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(viewed) || viewed.includes(userId)) return;
-    const targetUser = db.users.find((u) => u.id === userId);
+
+    const targetUser = state.users.find((u) => u.id === userId);
     if (!targetUser) return;
-    targetUser.views = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
-    viewed.push(userId);
-    sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
-    saveDb();
+
+    const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
+    const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
+    if (!error) {
+      targetUser.views = nextViews;
+      viewed.push(userId);
+      sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
+    }
   } catch {
     // Игнорируем ошибки хранилища сессии
   }
@@ -553,20 +723,25 @@ function renderHeader() {
 
 // Рендер списка паст
 function renderPastes() {
-  db = loadDb();
   document.getElementById("homeHeroBlock").style.display = "block";
   const query = document.getElementById("searchInput").value.trim().toLowerCase();
   const user = getCurrentUser();
+  const list = document.getElementById("pastesContainer");
 
-  const filtered = db.pastes.filter((p) =>
+  if (!state.loaded) {
+    document.getElementById("pasteCounter").textContent = "Загрузка базы...";
+    list.innerHTML = `<div class="card hint">Загрузка паст из базы данных...</div>`;
+    return;
+  }
+
+  const filtered = state.pastes.filter((p) =>
     p.title.toLowerCase().includes(query) ||
     p.content.toLowerCase().includes(query) ||
     p.authorNick.toLowerCase().includes(query)
   );
 
-  document.getElementById("pasteCounter").textContent = `Паст: ${filtered.length} (всего: ${db.pastes.length})`;
+  document.getElementById("pasteCounter").textContent = `Паст: ${filtered.length} (всего: ${state.pastes.length})`;
 
-  const list = document.getElementById("pastesContainer");
   list.innerHTML = filtered.map((p) => {
     const canDelete = Boolean(user && user.id === p.userId);
     const authorProfile = getUserById(p.userId, p.authorNick, p.authorAvatar);
@@ -578,7 +753,7 @@ function renderPastes() {
             ${userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm")}
             <span class="hint">• ${escapeHtml(formatDate(p.createdAt))}</span>
           </div>
-          ${canDelete ? `<button type="button" class="delete-paste-btn">Удалить</button>` : ""}
+          ${canDelete ? `<button type="button" class="delete-paste-btn" data-delete-paste-id="${escapeHtml(p.id)}">Удалить</button>` : ""}
         </div>
         <h3 class="card-title">${escapeHtml(p.title)}</h3>
       </article>
@@ -588,13 +763,18 @@ function renderPastes() {
 
 // Рендер профиля пользователя (?user=ID)
 function renderUserProfilePage() {
-  db = loadDb();
   document.getElementById("homeHeroBlock").style.display = "none";
   const list = document.getElementById("pastesContainer");
-  const currentUser = getCurrentUser();
-  const existingUser = db.users.find((u) => u.id === openedUserId);
 
-  if (!existingUser) {
+  if (!state.loaded) {
+    list.innerHTML = `<div class="card hint">Загрузка профиля...</div>`;
+    return;
+  }
+
+  const currentUser = getCurrentUser();
+  const targetUser = state.users.find((u) => u.id === openedUserId);
+
+  if (!targetUser) {
     document.title = "Профиль не найден // TROLLBIN";
     list.innerHTML = `
       <div class="single-topbar">
@@ -605,12 +785,9 @@ function renderUserProfilePage() {
     return;
   }
 
-  registerProfileView(existingUser.id);
-  db = loadDb();
-  const targetUser = db.users.find((u) => u.id === openedUserId) || existingUser;
-
+  registerProfileView(targetUser.id);
   document.title = `${targetUser.nick} // Профиль TROLLBIN`;
-  const userPastes = db.pastes.filter((p) => p.userId === targetUser.id);
+  const userPastes = state.pastes.filter((p) => p.userId === targetUser.id);
   const profileViews = typeof targetUser.views === "number" ? targetUser.views : 0;
   const profileLikes = Array.isArray(targetUser.likes) ? targetUser.likes.length : 0;
   const profileDislikes = Array.isArray(targetUser.dislikes) ? targetUser.dislikes.length : 0;
@@ -668,39 +845,66 @@ function renderUserProfilePage() {
     editBtn.addEventListener("click", () => openProfileSettingsModal(targetUser));
   }
 
-  document.getElementById("likeProfileBtn").addEventListener("click", () => {
+  document.getElementById("likeProfileBtn").addEventListener("click", async () => {
+    if (!supabaseClient) return;
     const curUser = getCurrentUser();
     if (!curUser) return openAuthModal(false);
-    const freshTarget = db.users.find((u) => u.id === targetUser.id);
+    const freshTarget = state.users.find((u) => u.id === targetUser.id);
     if (!freshTarget) return;
+
     const hadLike = freshTarget.likes.includes(curUser.id);
-    freshTarget.likes = freshTarget.likes.filter((id) => id !== curUser.id);
-    freshTarget.dislikes = freshTarget.dislikes.filter((id) => id !== curUser.id);
-    if (!hadLike) freshTarget.likes.push(curUser.id);
-    saveDb();
-    renderAll();
+    const nextLikes = freshTarget.likes.filter((id) => id !== curUser.id);
+    const nextDislikes = freshTarget.dislikes.filter((id) => id !== curUser.id);
+    if (!hadLike) nextLikes.push(curUser.id);
+
+    const { error } = await supabaseClient
+      .from("profiles")
+      .update({ likes: nextLikes, dislikes: nextDislikes })
+      .eq("id", freshTarget.id);
+
+    if (!error) {
+      freshTarget.likes = nextLikes;
+      freshTarget.dislikes = nextDislikes;
+      renderAll();
+    }
   });
 
-  document.getElementById("dislikeProfileBtn").addEventListener("click", () => {
+  document.getElementById("dislikeProfileBtn").addEventListener("click", async () => {
+    if (!supabaseClient) return;
     const curUser = getCurrentUser();
     if (!curUser) return openAuthModal(false);
-    const freshTarget = db.users.find((u) => u.id === targetUser.id);
+    const freshTarget = state.users.find((u) => u.id === targetUser.id);
     if (!freshTarget) return;
+
     const hadDislike = freshTarget.dislikes.includes(curUser.id);
-    freshTarget.likes = freshTarget.likes.filter((id) => id !== curUser.id);
-    freshTarget.dislikes = freshTarget.dislikes.filter((id) => id !== curUser.id);
-    if (!hadDislike) freshTarget.dislikes.push(curUser.id);
-    saveDb();
-    renderAll();
+    const nextLikes = freshTarget.likes.filter((id) => id !== curUser.id);
+    const nextDislikes = freshTarget.dislikes.filter((id) => id !== curUser.id);
+    if (!hadDislike) nextDislikes.push(curUser.id);
+
+    const { error } = await supabaseClient
+      .from("profiles")
+      .update({ likes: nextLikes, dislikes: nextDislikes })
+      .eq("id", freshTarget.id);
+
+    if (!error) {
+      freshTarget.likes = nextLikes;
+      freshTarget.dislikes = nextDislikes;
+      renderAll();
+    }
   });
 }
 
 // Рендер развёрнутой пасты в новой вкладке (?paste=ID)
 function renderSinglePastePage() {
-  db = loadDb();
   document.getElementById("homeHeroBlock").style.display = "none";
   const list = document.getElementById("pastesContainer");
-  const paste = db.pastes.find((p) => p.id === openedPasteId);
+
+  if (!state.loaded) {
+    list.innerHTML = `<div class="card hint">Загрузка пасты...</div>`;
+    return;
+  }
+
+  const paste = state.pastes.find((p) => p.id === openedPasteId);
   const user = getCurrentUser();
 
   if (!paste) {
@@ -719,14 +923,11 @@ function renderSinglePastePage() {
   }
 
   registerPasteView(paste.id);
-  db = loadDb();
-  const freshPaste = db.pastes.find((p) => p.id === openedPasteId) || paste;
-  const authorProfile = getUserById(freshPaste.userId, freshPaste.authorNick, freshPaste.authorAvatar);
+  const authorProfile = getUserById(paste.userId, paste.authorNick, paste.authorAvatar);
+  document.title = `${paste.title} // TROLLBIN`;
+  const canDeletePaste = Boolean(user && user.id === paste.userId);
 
-  document.title = `${freshPaste.title} // TROLLBIN`;
-  const canDeletePaste = Boolean(user && user.id === freshPaste.userId);
-
-  const commentsHtml = (freshPaste.comments || []).map((c) => {
+  const commentsHtml = (paste.comments || []).map((c) => {
     const canDeleteComment = Boolean(user && c.userId && user.id === c.userId);
     const commentAuthor = getUserById(c.userId, c.authorNick, c.authorAvatar);
     return `
@@ -736,7 +937,7 @@ function renderSinglePastePage() {
             ${userLinkHtml(commentAuthor.id, commentAuthor.nick, commentAuthor.avatar, "avatar-sm")}
             <span class="hint">• ${escapeHtml(formatDate(c.createdAt))}</span>
           </div>
-          ${canDeleteComment ? `<button type="button" class="delete-comment-btn">Удалить</button>` : ""}
+          ${canDeleteComment ? `<button type="button" class="delete-comment-btn" data-comment-id="${escapeHtml(c.id)}">Удалить</button>` : ""}
         </div>
         <div>${escapeHtml(c.text)}</div>
       </div>
@@ -748,26 +949,26 @@ function renderSinglePastePage() {
       <button type="button" id="closeTabBtn">← Закрыть вкладку</button>
     </div>
 
-    <article class="card" data-paste-id="${escapeHtml(freshPaste.id)}">
+    <article class="card" data-paste-id="${escapeHtml(paste.id)}">
       <div class="card-top">
         <div class="card-author">
           ${userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm")}
-          <span class="hint">• ${escapeHtml(formatDate(freshPaste.createdAt))}</span>
+          <span class="hint">• ${escapeHtml(formatDate(paste.createdAt))}</span>
         </div>
         ${canDeletePaste ? `<button type="button" id="deleteSinglePasteBtn">Удалить</button>` : ""}
       </div>
 
-      <h2 class="card-title">${escapeHtml(freshPaste.title)}</h2>
-      ${freshPaste.img && isSafeUrl(freshPaste.img) ? `<img src="${escapeHtml(freshPaste.img)}" alt="${escapeHtml(freshPaste.title)}" class="card-img" />` : ""}
-      <p class="card-text">${escapeHtml(freshPaste.content)}</p>
+      <h2 class="card-title">${escapeHtml(paste.title)}</h2>
+      ${paste.img && isSafeUrl(paste.img) ? `<img src="${escapeHtml(paste.img)}" alt="${escapeHtml(paste.title)}" class="card-img" />` : ""}
+      <p class="card-text">${escapeHtml(paste.content)}</p>
 
       <div class="reactions-bar">
-        <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${freshPaste.views}</span></span>
+        <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${paste.views}</span></span>
       </div>
 
       <div class="comments-box">
         <div class="comments-header">
-          <span class="hint comments-title">Комментарии (${(freshPaste.comments || []).length})</span>
+          <span class="hint comments-title">Комментарии (${(paste.comments || []).length})</span>
           <button type="button" id="toggleCommentsBtn">${commentsCollapsed ? "Развернуть" : "Свернуть"}</button>
         </div>
         <div id="commentsBody" style="display: ${commentsCollapsed ? "none" : "block"};">
@@ -786,134 +987,85 @@ function renderSinglePastePage() {
     window.location.href = "index.html";
   });
 
-  document.getElementById("toggleCommentsBtn").addEventListener("click", () => {
-    commentsCollapsed = !commentsCollapsed;
-    renderSinglePastePage();
-  });
-
-  const delPasteBtn = document.getElementById("deleteSinglePasteBtn");
-  if (delPasteBtn) {
-    delPasteBtn.addEventListener("click", () => {
-      if (!confirm("Удалить эту пасту?")) return;
-      db.pastes = db.pastes.filter((p) => p.id !== freshPaste.id);
-      saveDb();
-      window.close();
-      window.location.href = "index.html";
-    });
+  const deleteSingleBtn = document.getElementById("deleteSinglePasteBtn");
+  if (deleteSingleBtn) {
+    deleteSingleBtn.addEventListener("click", () => deletePasteById(paste.id, true));
   }
 
-  document.getElementById("commentsList").addEventListener("click", (e) => {
-    const userTrigger = e.target.closest(".user-trigger");
-    if (userTrigger) {
-      e.preventDefault();
-      openUserProfile(userTrigger.dataset.userId);
-      return;
-    }
-
-    const delCommentBtn = e.target.closest(".delete-comment-btn");
-    if (!delCommentBtn) return;
-
-    const commentEl = delCommentBtn.closest("[data-comment-id]");
-    if (!commentEl) return;
-    const commentId = commentEl.dataset.commentId;
-
-    const currentUser = getCurrentUser();
-    const targetComment = (freshPaste.comments || []).find((c) => c.id === commentId);
-    if (!currentUser || !targetComment || targetComment.userId !== currentUser.id) {
-      alert("Удалять можно только свои комментарии.");
-      return;
-    }
-    if (!confirm("Удалить этот комментарий?")) return;
-
-    freshPaste.comments = (freshPaste.comments || []).filter((c) => c.id !== commentId);
-    saveDb();
-    renderSinglePastePage();
+  document.getElementById("toggleCommentsBtn").addEventListener("click", () => {
+    commentsCollapsed = !commentsCollapsed;
+    renderAll();
   });
 
-  document.getElementById("singleCommentForm").addEventListener("submit", (e) => {
+  document.getElementById("singleCommentForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const currentUser = getCurrentUser();
-    if (!currentUser) {
-      openAuthModal(false);
-      return;
-    }
+    if (!supabaseClient) return;
+    const curUser = getCurrentUser();
+    if (!curUser) return openAuthModal(false);
+
     const input = e.target.querySelector("input");
     const text = input.value.trim();
     if (!text) return;
 
-    if (!Array.isArray(freshPaste.comments)) freshPaste.comments = [];
-    freshPaste.comments.push({
-      id: "c_" + Date.now(),
-      userId: currentUser.id,
-      authorNick: currentUser.nick,
-      authorAvatar: currentUser.avatar,
-      createdAt: new Date().toISOString(),
-      text
-    });
-    commentsCollapsed = false;
-    saveDb();
-    renderSinglePastePage();
-  });
-}
+    const freshPaste = state.pastes.find((p) => p.id === paste.id);
+    if (!freshPaste) return;
 
-// Клики в контейнере паст/профиля: профиль автора, удаление или открытие пасты
-document.getElementById("pastesContainer").addEventListener("click", (e) => {
-  const userTrigger = e.target.closest(".user-trigger");
-  if (userTrigger) {
-    e.preventDefault();
-    e.stopPropagation();
-    openUserProfile(userTrigger.dataset.userId);
-    return;
-  }
+    const nextComments = [
+      ...(Array.isArray(freshPaste.comments) ? freshPaste.comments : []),
+      {
+        id: "c_" + Date.now(),
+        userId: curUser.id,
+        authorNick: curUser.nick,
+        authorAvatar: curUser.avatar,
+        createdAt: new Date().toISOString(),
+        text
+      }
+    ];
 
-  const delBtn = e.target.closest(".delete-paste-btn");
-  if (delBtn) {
-    e.stopPropagation();
-    const card = delBtn.closest("[data-paste-id]");
-    if (!card) return;
-    const pasteId = card.dataset.pasteId;
+    const { error } = await supabaseClient
+      .from("pastes")
+      .update({ comments: nextComments })
+      .eq("id", freshPaste.id);
 
-    const user = getCurrentUser();
-    const paste = db.pastes.find((p) => p.id === pasteId);
-    if (!user || !paste || paste.userId !== user.id) {
-      alert("Удалять можно только свои пасты.");
+    if (error) {
+      alert("Ошибка отправки комментария: " + error.message);
       return;
     }
-    if (!confirm("Удалить эту пасту?")) return;
 
-    db.pastes = db.pastes.filter((p) => p.id !== pasteId);
-    saveDb();
+    input.value = "";
+    await refreshFromSupabase();
     renderAll();
-    return;
-  }
+  });
 
-  const card = e.target.closest(".paste-card[data-paste-id]");
-  if (card) {
-    openPasteInNewTab(card.dataset.pasteId);
-  }
-});
+  list.querySelectorAll(".delete-comment-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!supabaseClient) return;
+      const curUser = getCurrentUser();
+      if (!curUser) return;
 
-document.getElementById("searchInput").addEventListener("input", renderPastes);
+      const commentId = btn.dataset.commentId;
+      const freshPaste = state.pastes.find((p) => p.id === paste.id);
+      if (!freshPaste) return;
 
-const scrollTopBtn = document.getElementById("scrollTopBtn");
-if (scrollTopBtn) {
-  scrollTopBtn.addEventListener("click", () => {
-    window.scrollTo({ top: 0, behavior: "smooth" });
+      const nextComments = (freshPaste.comments || []).filter(
+        (c) => !(c.id === commentId && c.userId === curUser.id)
+      );
+
+      const { error } = await supabaseClient
+        .from("pastes")
+        .update({ comments: nextComments })
+        .eq("id", freshPaste.id);
+
+      if (error) {
+        alert("Ошибка удаления комментария: " + error.message);
+        return;
+      }
+
+      await refreshFromSupabase();
+      renderAll();
+    });
   });
 }
-
-window.addEventListener("popstate", () => {
-  const params = new URLSearchParams(window.location.search);
-  openedPasteId = params.get("paste");
-  openedUserId = params.get("user");
-  renderAll();
-});
-
-window.addEventListener("storage", (e) => {
-  if (e.key === DB_KEY) {
-    renderAll();
-  }
-});
 
 function renderAll() {
   renderHeader();
@@ -922,8 +1074,58 @@ function renderAll() {
   } else if (openedUserId) {
     renderUserProfilePage();
   } else {
+    document.title = "TROLLBIN // Minimal Red";
     renderPastes();
   }
 }
 
-renderAll();
+document.getElementById("searchInput").addEventListener("input", () => {
+  if (!openedPasteId && !openedUserId) {
+    renderPastes();
+  }
+});
+
+document.getElementById("pastesContainer").addEventListener("click", (e) => {
+  const deleteBtn = e.target.closest(".delete-paste-btn");
+  if (deleteBtn) {
+    e.stopPropagation();
+    deletePasteById(deleteBtn.dataset.deletePasteId, false);
+    return;
+  }
+
+  const userLink = e.target.closest(".user-trigger");
+  if (userLink) {
+    e.preventDefault();
+    e.stopPropagation();
+    openUserProfile(userLink.dataset.userId);
+    return;
+  }
+
+  const pasteCard = e.target.closest(".paste-card[data-paste-id]");
+  if (pasteCard) {
+    openPasteInNewTab(pasteCard.dataset.pasteId);
+  }
+});
+
+window.addEventListener("popstate", () => {
+  const params = new URLSearchParams(window.location.search);
+  openedPasteId = params.get("paste");
+  openedUserId = params.get("user");
+  renderAll();
+});
+
+async function initApp() {
+  if (!supabaseClient) {
+    console.error("Supabase SDK не загрузился.");
+    state.loaded = true;
+    renderAll();
+    return;
+  }
+
+  renderAll();
+  await refreshFromSupabase();
+  renderAll();
+  subscribeRealtime();
+}
+
+initApp();
