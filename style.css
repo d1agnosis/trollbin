@@ -638,10 +638,371 @@ textarea {
   color: #777777;
 }
 
+/* ===== TELEGRAM-STYLE GLOBAL CHAT ===== */
+.tg-chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: 76vh;
+  min-height: 520px;
+  max-height: 820px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  position: relative;
+}
+
+.tg-chat-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.tg-chat-title {
+  font-weight: bold;
+  color: var(--red);
+  font-size: 15px;
+  letter-spacing: 1px;
+}
+
+.tg-chat-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.tg-chat-search {
+  max-width: 200px;
+  padding: 6px 10px;
+  font-size: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text);
+}
+
+.tg-pinned-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.tg-pinned-line {
+  width: 2px;
+  height: 28px;
+  background: var(--red);
+  flex-shrink: 0;
+}
+
+.tg-pinned-content {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tg-pinned-label {
+  color: var(--red);
+  font-weight: bold;
+  font-size: 11px;
+}
+
+.tg-pinned-text {
+  color: var(--text);
+}
+
+.tg-chat-body-wrap {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.tg-chat-messages {
+  height: 100%;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tg-msg-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: 82%;
+}
+
+.tg-msg-row.own {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+
+.tg-msg-avatar {
+  flex-shrink: 0;
+}
+
+.tg-bubble {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 11px;
+  min-width: 120px;
+  max-width: 100%;
+  position: relative;
+}
+
+.tg-msg-row.own .tg-bubble {
+  background: #1a0c0c;
+  border-color: var(--red);
+}
+
+.tg-bubble.mentioned {
+  border-color: var(--red);
+  background: var(--red-dim);
+}
+
+.tg-bubble-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.tg-author-name {
+  font-weight: bold;
+  font-size: 13px;
+  color: var(--red);
+  cursor: pointer;
+}
+
+.tg-author-name:hover {
+  text-decoration: underline;
+}
+
+.tg-msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tg-msg-actions button {
+  padding: 2px 6px;
+  font-size: 11px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.tg-quote-box {
+  border-left: 2px solid var(--red);
+  background: var(--red-dim);
+  padding: 4px 8px;
+  border-radius: 3px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tg-quote-nick {
+  color: var(--red);
+  font-weight: bold;
+}
+
+.tg-quote-text {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+}
+
+.tg-msg-media {
+  display: block;
+  max-width: 100%;
+  max-height: 300px;
+  border-radius: 4px;
+  margin: 4px 0 6px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+}
+
+.tg-msg-text {
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.42;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tg-mention-tag {
+  color: var(--red);
+  background: var(--red-dim);
+  padding: 0 4px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-weight: bold;
+}
+
+.tg-mention-tag:hover {
+  text-decoration: underline;
+}
+
+.tg-msg-meta {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.tg-floating-btns {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 5;
+}
+
+.tg-float-btn {
+  min-width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: var(--panel);
+  border: 1px solid var(--red);
+  color: var(--text);
+  font-weight: bold;
+}
+
+.tg-mention-popup {
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.tg-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.tg-mention-item:hover {
+  background: var(--red-dim);
+}
+
+.tg-reply-bar,
+.tg-media-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  background: var(--panel-2);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.tg-reply-bar-info {
+  border-left: 2px solid var(--red);
+  padding-left: 8px;
+  overflow: hidden;
+}
+
+.tg-reply-bar-title {
+  display: block;
+  color: var(--red);
+  font-weight: bold;
+}
+
+.tg-reply-bar-text {
+  display: block;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tg-media-preview img {
+  height: 44px;
+  width: 44px;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.tg-media-preview-meta {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.tg-input-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--panel);
+  border-top: 1px solid var(--border);
+}
+
+.tg-input-bar input[type="text"] {
+  flex: 1;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 12px;
+  color: var(--text);
+}
+
+.tg-icon-btn {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  padding: 6px 9px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.tg-send-btn {
+  padding: 8px 14px;
+  background: var(--red-dim);
+  border-color: var(--red);
+  color: var(--text);
+  font-weight: bold;
+}
+
 @media (max-width: 680px) {
   .footer-grid,
   .banner-presets {
     grid-template-columns: 1fr;
     gap: 14px;
+  }
+
+  .tg-msg-row {
+    max-width: 94%;
   }
 }
