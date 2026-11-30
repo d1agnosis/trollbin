@@ -122,16 +122,7 @@ function normalizeUserRow(row) {
   };
 }
 
-function normalizeMessageRow(row, index = 0) {
-  const idStr = String(row.id || "");
-  const idMatch = idStr.match(/(\d{12,})/);
-  const parsedIdStamp = idMatch ? Number(idMatch[1]) : null;
-  const now = Date.now();
-  const safeIdStamp =
-    parsedIdStamp !== null && parsedIdStamp <= now + 2 * 60 * 1000
-      ? parsedIdStamp
-      : null;
-
+function normalizeMessageRow(row) {
   return {
     id: row.id,
     userId: row.user_id,
@@ -140,33 +131,12 @@ function normalizeMessageRow(row, index = 0) {
     text: row.text || "",
     mediaUrl: row.media_url || "",
     replyTo: row.reply_to && typeof row.reply_to === "object" ? row.reply_to : null,
-    createdAt: row.created_at || new Date().toISOString(),
-    clientSendStamp: safeIdStamp,
-    _fetchIndex: index
+    createdAt: row.created_at || new Date().toISOString()
   };
 }
 
-// Сортировка как в Telegram: старые сверху, новые строго снизу
-function orderChatMessages(list) {
-  return [...list]
-    .map((msg, idx) => ({
-      msg,
-      idx,
-      stamp: typeof msg.clientSendStamp === "number" ? msg.clientSendStamp : null
-    }))
-    .sort((a, b) => {
-      if (a.stamp !== null && b.stamp !== null) {
-        return a.stamp !== b.stamp ? a.stamp - b.stamp : a.idx - b.idx;
-      }
-      if (a.stamp !== null && b.stamp === null) {
-        return -1;
-      }
-      if (a.stamp === null && b.stamp !== null) {
-        return 1;
-      }
-      return a.idx - b.idx;
-    })
-    .map((item) => item.msg);
+function sortMessagesByTime(list) {
+  return [...list].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 }
 
 async function refreshFromSupabase() {
@@ -178,7 +148,7 @@ async function refreshFromSupabase() {
   const [usersRes, pastesRes, messagesRes] = await Promise.all([
     supabaseClient.from("profiles").select("*"),
     supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
-    supabaseClient.from("messages").select("*").limit(200)
+    supabaseClient.from("messages").select("*").order("created_at", { ascending: true }).limit(200)
   ]);
 
   if (usersRes.error) {
@@ -196,9 +166,7 @@ async function refreshFromSupabase() {
   if (messagesRes.error) {
     console.warn("Ошибка загрузки чата:", messagesRes.error);
   } else if (Array.isArray(messagesRes.data)) {
-    state.messages = orderChatMessages(
-      messagesRes.data.map((row, idx) => normalizeMessageRow(row, idx))
-    );
+    state.messages = sortMessagesByTime(messagesRes.data.map(normalizeMessageRow));
   }
 
   if (state.currentUserId && !state.users.some((u) => u.id === state.currentUserId)) {
@@ -286,22 +254,6 @@ function formatTimeOnly(isoStr) {
     hour: "2-digit",
     minute: "2-digit"
   });
-}
-
-function getDayKey(msg) {
-  const ts = typeof msg?.clientSendStamp === "number" ? msg.clientSendStamp : new Date(msg?.createdAt || 0).getTime();
-  const d = new Date(Number.isNaN(ts) ? Date.now() : ts);
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-}
-
-function formatDayLabel(msg) {
-  const ts = typeof msg?.clientSendStamp === "number" ? msg.clientSendStamp : new Date(msg?.createdAt || 0).getTime();
-  const d = new Date(Number.isNaN(ts) ? Date.now() : ts);
-  const now = new Date();
-  const todayKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`;
-  const msgKey = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-  if (msgKey === todayKey) return "Сегодня";
-  return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
 }
 
 function avatarHtml(src, nick, extraClass = "") {
@@ -990,14 +942,14 @@ function renderChat(scrollToBottom = false) {
   }
 
   const filterQuery = (document.getElementById("chatSearchInput")?.value || "").trim().toLowerCase();
-  const orderedMessages = orderChatMessages(state.messages);
+  const sortedMessages = sortMessagesByTime(state.messages);
   const visibleMessages = filterQuery
-    ? orderedMessages.filter(
+    ? sortedMessages.filter(
         (m) =>
           m.text.toLowerCase().includes(filterQuery) ||
           m.authorNick.toLowerCase().includes(filterQuery)
       )
-    : orderedMessages;
+    : sortedMessages;
 
   if (visibleMessages.length === 0) {
     box.innerHTML = `<div class="hint" style="text-align:center; padding: 20px;">Сообщений пока нет. Напиши первым!</div>`;
@@ -1005,28 +957,12 @@ function renderChat(scrollToBottom = false) {
     return;
   }
 
-  let prevDayKey = "";
-  let prevMsg = null;
-
   box.innerHTML = visibleMessages
     .map((m) => {
       const author = getUserById(m.userId, m.authorNick, m.authorAvatar);
       const isOwn = Boolean(user && user.id === m.userId);
       const canDelete = isOwn;
       const isMentioned = isMessageForCurrentUser(m, user);
-
-      const dayKey = getDayKey(m);
-      let dateDividerHtml = "";
-      let isGrouped = false;
-
-      if (dayKey !== prevDayKey) {
-        dateDividerHtml = `<div class="tg-date-divider">${escapeHtml(formatDayLabel(m))}</div>`;
-        prevDayKey = dayKey;
-      } else if (prevMsg && prevMsg.userId === m.userId && !m.replyTo) {
-        isGrouped = true;
-      }
-
-      prevMsg = m;
 
       const replyHtml = m.replyTo
         ? `
@@ -1043,8 +979,7 @@ function renderChat(scrollToBottom = false) {
           : "";
 
       return `
-        ${dateDividerHtml}
-        <div class="tg-msg-row ${isOwn ? "own" : ""} ${isGrouped ? "grouped" : ""}" id="chat-msg-${escapeHtml(m.id)}" data-msg-id="${escapeHtml(m.id)}">
+        <div class="tg-msg-row ${isOwn ? "own" : ""}" id="chat-msg-${escapeHtml(m.id)}" data-msg-id="${escapeHtml(m.id)}">
           <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
             ${avatarHtml(author.avatar, author.nick, "avatar-sm")}
           </a>
@@ -1184,16 +1119,12 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
     return;
   }
 
-  state.messages.push(normalizeMessageRow(payload, state.messages.length));
-  state.messages = orderChatMessages(state.messages);
-
   input.value = "";
   const popup = document.getElementById("mentionPopup");
   if (popup) popup.style.display = "none";
   clearChatReply();
   clearChatDraftMedia();
 
-  renderChat(true);
   await refreshFromSupabase();
   renderChat(true);
 });
@@ -1281,7 +1212,7 @@ document.getElementById("scrollChatBottomBtn")?.addEventListener("click", () => 
 document.getElementById("jumpMentionBtn")?.addEventListener("click", () => {
   const user = getCurrentUser();
   if (!user) return;
-  const mentions = orderChatMessages(state.messages).filter((m) => isMessageForCurrentUser(m, user));
+  const mentions = sortMessagesByTime(state.messages).filter((m) => isMessageForCurrentUser(m, user));
   if (mentions.length === 0) return;
 
   mentionJumpIndex = (mentionJumpIndex + 1) % mentions.length;
