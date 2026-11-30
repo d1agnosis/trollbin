@@ -139,10 +139,21 @@ function sortMessagesByTime(list) {
   return [...list];
 }
 
-function setFooterVisibilityForSection(sectionName) {
+function isMobileViewport() {
+  return window.innerWidth <= 768 || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+function syncFooterVisibility() {
   const pageFooter = document.querySelector("footer, .footer");
-  if (pageFooter) {
-    pageFooter.style.display = sectionName === "chat" ? "none" : "";
+  if (!pageFooter) return;
+
+  const chatSection = document.getElementById("sec-chat");
+  const isChatActive = Boolean(chatSection && chatSection.classList.contains("active"));
+
+  if (isChatActive || isMobileViewport()) {
+    pageFooter.style.setProperty("display", "none", "important");
+  } else {
+    pageFooter.style.removeProperty("display");
   }
 }
 
@@ -317,7 +328,6 @@ function openUserProfile(userId) {
   }
   document.querySelectorAll(".section").forEach((s) => s.classList.remove("active"));
   document.getElementById("sec-home").classList.add("active");
-  setFooterVisibilityForSection("home");
   renderAll();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -362,7 +372,7 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     if (targetSection) {
       targetSection.classList.add("active");
     }
-    setFooterVisibilityForSection(target);
+    syncFooterVisibility();
     closeDrawer();
     if (target === "chat") {
       renderChat(true);
@@ -929,10 +939,7 @@ function renderChat(scrollToBottom = false) {
   const attachUrlBtn = document.getElementById("attachMediaUrlBtn");
   if (!box) return;
 
-  const chatSection = document.getElementById("sec-chat");
-  if (chatSection && chatSection.classList.contains("active")) {
-    setFooterVisibilityForSection("chat");
-  }
+  syncFooterVisibility();
 
   const user = getCurrentUser();
   if (membersStat) {
@@ -1608,6 +1615,7 @@ function renderAll() {
   renderHeader();
   renderChat(false);
   renderUsersSearch();
+  syncFooterVisibility();
   if (openedPasteId) {
     renderSinglePastePage();
   } else if (openedUserId) {
@@ -1646,6 +1654,8 @@ document.getElementById("pastesContainer").addEventListener("click", (e) => {
   }
 });
 
+window.addEventListener("resize", syncFooterVisibility);
+
 window.addEventListener("popstate", () => {
   const params = new URLSearchParams(window.location.search);
   openedPasteId = params.get("paste");
@@ -1654,6 +1664,7 @@ window.addEventListener("popstate", () => {
 });
 
 async function initApp() {
+  syncFooterVisibility();
   if (!supabaseClient) {
     console.error("Supabase SDK не загрузился.");
     state.loaded = true;
