@@ -30,6 +30,12 @@ const ICON_EYE_SVG = `
   </svg>
 `;
 
+const ICON_COMMENT_SVG = `
+  <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+  </svg>
+`;
+
 const BANNER_PRESETS = [
   {
     id: "crimson_grid",
@@ -1286,6 +1292,7 @@ function renderPastes() {
   list.innerHTML = filtered.map((p) => {
     const canDelete = Boolean(user && user.id === p.userId);
     const authorProfile = getUserById(p.userId, p.authorNick, p.authorAvatar);
+    const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
 
     return `
       <article class="card paste-card" data-paste-id="${escapeHtml(p.id)}">
@@ -1294,8 +1301,9 @@ function renderPastes() {
             ${userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm")}
             <span class="hint">• ${escapeHtml(formatDate(p.createdAt))}</span>
           </div>
-          <div style="display: flex; align-items: center; gap: 8px;">
-            <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;">${ICON_EYE_SVG}<span>${p.views || 0}</span></span>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;" title="Комментарии">${ICON_COMMENT_SVG}<span>${commentsCount}</span></span>
+            <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;" title="Просмотры">${ICON_EYE_SVG}<span>${p.views || 0}</span></span>
             ${canDelete ? `<button type="button" class="delete-paste-btn" data-delete-paste-id="${escapeHtml(p.id)}">Удалить</button>` : ""}
           </div>
         </div>
@@ -1341,10 +1349,12 @@ function renderUserProfilePage() {
   const isOwnProfile = Boolean(currentUser && currentUser.id === targetUser.id);
 
   const userPastesHtml = userPastes.map((p) => {
+    const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
     return `
       <article class="card paste-card" data-paste-id="${escapeHtml(p.id)}">
         <div class="card-top">
           <span class="hint">${escapeHtml(formatDate(p.createdAt))}</span>
+          <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;" title="Комментарии">${ICON_COMMENT_SVG}<span>${commentsCount}</span></span>
         </div>
         <h3 class="card-title">${escapeHtml(p.title)}</h3>
       </article>
