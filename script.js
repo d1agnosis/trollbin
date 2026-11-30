@@ -139,6 +139,13 @@ function sortMessagesByTime(list) {
   return [...list];
 }
 
+function setFooterVisibilityForSection(sectionName) {
+  const pageFooter = document.querySelector("footer, .footer");
+  if (pageFooter) {
+    pageFooter.style.display = sectionName === "chat" ? "none" : "";
+  }
+}
+
 async function refreshFromSupabase() {
   if (!supabaseClient) {
     state.loaded = true;
@@ -310,6 +317,7 @@ function openUserProfile(userId) {
   }
   document.querySelectorAll(".section").forEach((s) => s.classList.remove("active"));
   document.getElementById("sec-home").classList.add("active");
+  setFooterVisibilityForSection("home");
   renderAll();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -354,6 +362,7 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     if (targetSection) {
       targetSection.classList.add("active");
     }
+    setFooterVisibilityForSection(target);
     closeDrawer();
     if (target === "chat") {
       renderChat(true);
@@ -919,6 +928,11 @@ function renderChat(scrollToBottom = false) {
   const attachBtn = document.getElementById("attachMediaBtn");
   const attachUrlBtn = document.getElementById("attachMediaUrlBtn");
   if (!box) return;
+
+  const chatSection = document.getElementById("sec-chat");
+  if (chatSection && chatSection.classList.contains("active")) {
+    setFooterVisibilityForSection("chat");
+  }
 
   const user = getCurrentUser();
   if (membersStat) {
