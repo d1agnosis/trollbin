@@ -136,7 +136,7 @@ function normalizeMessageRow(row) {
 }
 
 function sortMessagesByTime(list) {
-  return [...list].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+  return [...list];
 }
 
 async function refreshFromSupabase() {
@@ -148,7 +148,7 @@ async function refreshFromSupabase() {
   const [usersRes, pastesRes, messagesRes] = await Promise.all([
     supabaseClient.from("profiles").select("*"),
     supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
-    supabaseClient.from("messages").select("*").order("created_at", { ascending: true }).limit(200)
+    supabaseClient.from("messages").select("*").limit(200)
   ]);
 
   if (usersRes.error) {
