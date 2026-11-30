@@ -144,7 +144,7 @@ async function refreshFromSupabase() {
   const [usersRes, pastesRes, messagesRes] = await Promise.all([
     supabaseClient.from("profiles").select("*"),
     supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
-    supabaseClient.from("messages").select("*").order("created_at", { ascending: true }).limit(150)
+    supabaseClient.from("messages").select("*").order("id", { ascending: true }).limit(150)
   ]);
 
   if (usersRes.error) {
@@ -353,6 +353,8 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     closeDrawer();
     if (target === "chat") {
       renderChat(true);
+    } else if (target === "users") {
+      renderUsersSearch();
     }
   });
 });
@@ -746,6 +748,76 @@ async function registerProfileView(userId) {
     // Игнорируем ошибки хранилища сессии
   }
 }
+
+// ===== ПОИСК ЮЗЕРОВ =====
+function renderUsersSearch() {
+  const container = document.getElementById("usersContainer");
+  const counter = document.getElementById("usersCounter");
+  const query = (document.getElementById("userSearchInput")?.value || "").trim().toLowerCase();
+  if (!container) return;
+
+  if (!state.loaded) {
+    if (counter) counter.textContent = "Загрузка юзеров...";
+    container.innerHTML = `<div class="card hint">Загрузка списка пользователей...</div>`;
+    return;
+  }
+
+  const filtered = state.users.filter((u) =>
+    (u.nick || "").toLowerCase().includes(query) ||
+    (u.id || "").toLowerCase().includes(query)
+  );
+
+  if (counter) {
+    counter.textContent = `Юзеров: ${filtered.length} (всего: ${state.users.length})`;
+  }
+
+  if (filtered.length === 0) {
+    container.innerHTML = `<div class="card hint">Юзеры не найдены.</div>`;
+    return;
+  }
+
+  container.innerHTML = filtered
+    .map((u) => {
+      const likesCount = Array.isArray(u.likes) ? u.likes.length : 0;
+      const dislikesCount = Array.isArray(u.dislikes) ? u.dislikes.length : 0;
+      const viewsCount = typeof u.views === "number" ? u.views : 0;
+      const pastesCount = state.pastes.filter((p) => p.userId === u.id).length;
+
+      return `
+        <article class="card user-search-card" data-open-user="${escapeHtml(u.id)}">
+          <div class="user-search-banner" ${bannerStyleAttr(u.banner)}></div>
+          <div class="user-search-body">
+            <div class="user-search-row">
+              <div class="user-search-identity">
+                ${avatarHtml(u.avatar, u.nick, "avatar")}
+                <div>
+                  <div class="user-search-nick">${escapeHtml(u.nick)}</div>
+                  <div class="profile-id">ID: ${escapeHtml(u.id)}</div>
+                </div>
+              </div>
+              <button type="button" class="open-user-profile-btn" data-open-user="${escapeHtml(u.id)}">Профиль →</button>
+            </div>
+            <div class="user-search-meta hint">
+              <span>Паст: ${pastesCount}</span>
+              <span>👍 ${likesCount}</span>
+              <span>👎 ${dislikesCount}</span>
+              <span>👁 ${viewsCount}</span>
+            </div>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+document.getElementById("userSearchInput")?.addEventListener("input", renderUsersSearch);
+
+document.getElementById("usersContainer")?.addEventListener("click", (e) => {
+  const trigger = e.target.closest("[data-open-user]");
+  if (trigger) {
+    openUserProfile(trigger.dataset.openUser);
+  }
+});
 
 // ===== ГЛОБАЛЬНЫЙ ЧАТ (TELEGRAM STYLE) =====
 function isMessageForCurrentUser(msg, user) {
@@ -1516,6 +1588,7 @@ function renderSinglePastePage() {
 function renderAll() {
   renderHeader();
   renderChat(false);
+  renderUsersSearch();
   if (openedPasteId) {
     renderSinglePastePage();
   } else if (openedUserId) {
