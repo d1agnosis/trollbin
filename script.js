@@ -57,12 +57,17 @@ let state = {
   users: [],
   currentUserId: loadSessionUserId(),
   pastes: [],
+  messages: [],
   loaded: false
 };
 
 let commentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let realtimeChannel = null;
+
+let chatReplyTarget = null;
+let chatDraftMediaUrl = "";
+let mentionJumpIndex = -1;
 
 const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
@@ -117,15 +122,29 @@ function normalizeUserRow(row) {
   };
 }
 
+function normalizeMessageRow(row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    authorNick: row.author_nick || "Unknown",
+    authorAvatar: row.author_avatar || "",
+    text: row.text || "",
+    mediaUrl: row.media_url || "",
+    replyTo: row.reply_to && typeof row.reply_to === "object" ? row.reply_to : null,
+    createdAt: row.created_at || new Date().toISOString()
+  };
+}
+
 async function refreshFromSupabase() {
   if (!supabaseClient) {
     state.loaded = true;
     return;
   }
 
-  const [usersRes, pastesRes] = await Promise.all([
+  const [usersRes, pastesRes, messagesRes] = await Promise.all([
     supabaseClient.from("profiles").select("*"),
-    supabaseClient.from("pastes").select("*").order("created_at", { ascending: false })
+    supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
+    supabaseClient.from("messages").select("*").order("created_at", { ascending: true }).limit(150)
   ]);
 
   if (usersRes.error) {
@@ -138,6 +157,12 @@ async function refreshFromSupabase() {
     console.error("Ошибка загрузки паст:", pastesRes.error);
   } else if (Array.isArray(pastesRes.data)) {
     state.pastes = pastesRes.data.map(normalizePasteRow);
+  }
+
+  if (messagesRes.error) {
+    console.warn("Ошибка загрузки чата:", messagesRes.error);
+  } else if (Array.isArray(messagesRes.data)) {
+    state.messages = messagesRes.data.map(normalizeMessageRow);
   }
 
   if (state.currentUserId && !state.users.some((u) => u.id === state.currentUserId)) {
@@ -160,6 +185,10 @@ function subscribeRealtime() {
     .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async () => {
       await refreshFromSupabase();
       renderAll();
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async () => {
+      await refreshFromSupabase();
+      renderChat(true);
     })
     .subscribe((status) => {
       if (status === "CHANNEL_ERROR") {
@@ -213,6 +242,16 @@ function formatDate(isoStr) {
   });
 }
 
+function formatTimeOnly(isoStr) {
+  if (!isoStr) return "";
+  const date = new Date(isoStr);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
 function avatarHtml(src, nick, extraClass = "") {
   const safeNick = escapeHtml(nick || "?");
   if (src && isSafeUrl(src)) {
@@ -260,7 +299,11 @@ function openUserProfile(userId) {
   openedPasteId = null;
   openedUserId = userId;
   const nextUrl = `index.html?user=${encodeURIComponent(userId)}`;
-  window.history.pushState({ userId }, "", nextUrl);
+  try {
+    window.history.pushState({ userId }, "", nextUrl);
+  } catch {
+    // На file:// pushState может быть ограничен
+  }
   document.querySelectorAll(".section").forEach((s) => s.classList.remove("active"));
   document.getElementById("sec-home").classList.add("active");
   renderAll();
@@ -303,8 +346,14 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.classList.add("active");
     const target = btn.dataset.section;
     document.querySelectorAll(".section").forEach((s) => s.classList.remove("active"));
-    document.getElementById("sec-" + target).classList.add("active");
+    const targetSection = document.getElementById("sec-" + target);
+    if (targetSection) {
+      targetSection.classList.add("active");
+    }
     closeDrawer();
+    if (target === "chat") {
+      renderChat(true);
+    }
   });
 });
 
@@ -550,17 +599,15 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  const { error: updPastesErr } = await supabaseClient
+  await supabaseClient
     .from("pastes")
-    .update({
-      author_nick: nextNick,
-      author_avatar: nextAvatar
-    })
+    .update({ author_nick: nextNick, author_avatar: nextAvatar })
     .eq("user_id", user.id);
 
-  if (updPastesErr) {
-    console.error("Ошибка обновления автора в пастах:", updPastesErr);
-  }
+  await supabaseClient
+    .from("messages")
+    .update({ author_nick: nextNick, author_avatar: nextAvatar })
+    .eq("user_id", user.id);
 
   for (const p of state.pastes) {
     if (Array.isArray(p.comments) && p.comments.some((c) => c.userId === user.id)) {
@@ -700,6 +747,405 @@ async function registerProfileView(userId) {
   }
 }
 
+// ===== ГЛОБАЛЬНЫЙ ЧАТ (TELEGRAM STYLE) =====
+function isMessageForCurrentUser(msg, user) {
+  if (!user || !msg || msg.userId === user.id) return false;
+  const nickLower = (user.nick || "").toLowerCase();
+  const hasMention = Boolean(nickLower && msg.text && msg.text.toLowerCase().includes(`@${nickLower}`));
+  const isReplyToMe = Boolean(
+    msg.replyTo &&
+      ((msg.replyTo.userId && msg.replyTo.userId === user.id) ||
+        (msg.replyTo.authorNick && msg.replyTo.authorNick.toLowerCase() === nickLower))
+  );
+  return hasMention || isReplyToMe;
+}
+
+function updateChatFloatingButtons() {
+  const box = document.getElementById("chatMessages");
+  const scrollBtn = document.getElementById("scrollChatBottomBtn");
+  const mentionBtn = document.getElementById("jumpMentionBtn");
+  if (!box) return;
+
+  if (scrollBtn) {
+    const distanceFromBottom = box.scrollHeight - box.scrollTop - box.clientHeight;
+    scrollBtn.style.display = distanceFromBottom > 120 ? "flex" : "none";
+  }
+
+  if (mentionBtn) {
+    const user = getCurrentUser();
+    const mentions = user ? state.messages.filter((m) => isMessageForCurrentUser(m, user)) : [];
+    if (mentions.length > 0) {
+      mentionBtn.style.display = "flex";
+      mentionBtn.innerHTML = `<span>@</span><span>${mentions.length}</span>`;
+      mentionBtn.title = `Упоминаний и ответов вам: ${mentions.length}`;
+    } else {
+      mentionBtn.style.display = "none";
+      mentionBtn.innerHTML = "@";
+      mentionJumpIndex = -1;
+    }
+  }
+}
+
+function formatChatTextWithMentions(rawText) {
+  const escaped = escapeHtml(rawText);
+  return escaped.replace(/(^|\s)(@[a-zA-Zа-яА-ЯёЁ0-9_.-]+)/g, (_, space, mention) => {
+    const cleanNick = mention.slice(1);
+    return `${space}<span class="tg-mention-tag" data-mention-nick="${escapeHtml(cleanNick)}">${mention}</span>`;
+  });
+}
+
+function setChatReply(msg) {
+  chatReplyTarget = {
+    id: msg.id,
+    userId: msg.userId,
+    authorNick: msg.authorNick,
+    text: msg.text || (msg.mediaUrl ? "Фото / Медиа" : "")
+  };
+  const bar = document.getElementById("chatReplyBar");
+  if (!bar) return;
+  document.getElementById("chatReplyNick").textContent = `Ответ для ${chatReplyTarget.authorNick}`;
+  document.getElementById("chatReplyText").textContent = chatReplyTarget.text;
+  bar.style.display = "flex";
+  document.getElementById("chatInput")?.focus();
+}
+
+function clearChatReply() {
+  chatReplyTarget = null;
+  const bar = document.getElementById("chatReplyBar");
+  if (bar) bar.style.display = "none";
+}
+
+function setChatDraftMedia(url, label = "Прикреплённое изображение") {
+  chatDraftMediaUrl = url;
+  const wrap = document.getElementById("chatMediaPreview");
+  const img = document.getElementById("chatMediaPreviewImg");
+  const lbl = document.getElementById("chatMediaLabel");
+  if (wrap && img && lbl) {
+    img.src = url;
+    lbl.textContent = label;
+    wrap.style.display = "flex";
+  }
+}
+
+function clearChatDraftMedia() {
+  chatDraftMediaUrl = "";
+  const fileInput = document.getElementById("chatMediaFile");
+  if (fileInput) fileInput.value = "";
+  const wrap = document.getElementById("chatMediaPreview");
+  if (wrap) wrap.style.display = "none";
+}
+
+function renderChat(scrollToBottom = false) {
+  const box = document.getElementById("chatMessages");
+  const membersStat = document.getElementById("chatMembersStat");
+  const input = document.getElementById("chatInput");
+  const sendBtn = document.getElementById("chatSendBtn");
+  const attachBtn = document.getElementById("attachMediaBtn");
+  const attachUrlBtn = document.getElementById("attachMediaUrlBtn");
+  if (!box) return;
+
+  const user = getCurrentUser();
+  if (membersStat) {
+    membersStat.textContent = `${state.users.length} участников • ${state.messages.length} сообщений`;
+  }
+
+  if (input && sendBtn) {
+    input.disabled = !user;
+    sendBtn.disabled = !user;
+    if (attachBtn) attachBtn.disabled = !user;
+    if (attachUrlBtn) attachUrlBtn.disabled = !user;
+    input.placeholder = user
+      ? "Написать сообщение... (@ник чтобы отметить)"
+      : "Войдите в аккаунт, чтобы писать в чат";
+  }
+
+  if (!state.loaded) {
+    box.innerHTML = `<div class="hint" style="text-align:center; padding: 20px;">Загрузка сообщений...</div>`;
+    updateChatFloatingButtons();
+    return;
+  }
+
+  const filterQuery = (document.getElementById("chatSearchInput")?.value || "").trim().toLowerCase();
+  const visibleMessages = filterQuery
+    ? state.messages.filter(
+        (m) =>
+          m.text.toLowerCase().includes(filterQuery) ||
+          m.authorNick.toLowerCase().includes(filterQuery)
+      )
+    : state.messages;
+
+  if (visibleMessages.length === 0) {
+    box.innerHTML = `<div class="hint" style="text-align:center; padding: 20px;">Сообщений пока нет. Напиши первым!</div>`;
+    updateChatFloatingButtons();
+    return;
+  }
+
+  box.innerHTML = visibleMessages
+    .map((m) => {
+      const author = getUserById(m.userId, m.authorNick, m.authorAvatar);
+      const isOwn = Boolean(user && user.id === m.userId);
+      const canDelete = isOwn;
+      const isMentioned = isMessageForCurrentUser(m, user);
+
+      const replyHtml = m.replyTo
+        ? `
+          <div class="tg-quote-box" data-scroll-to-msg="${escapeHtml(m.replyTo.id || "")}">
+            <div class="tg-quote-nick">${escapeHtml(m.replyTo.authorNick || "Сообщение")}</div>
+            <div class="tg-quote-text">${escapeHtml(m.replyTo.text || "Медиа")}</div>
+          </div>
+        `
+        : "";
+
+      const mediaHtml =
+        m.mediaUrl && isSafeUrl(m.mediaUrl)
+          ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" class="tg-msg-media" />`
+          : "";
+
+      return `
+        <div class="tg-msg-row ${isOwn ? "own" : ""}" id="chat-msg-${escapeHtml(m.id)}" data-msg-id="${escapeHtml(m.id)}">
+          <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
+            ${avatarHtml(author.avatar, author.nick, "avatar-sm")}
+          </a>
+          <div class="tg-bubble ${isMentioned ? "mentioned" : ""}">
+            <div class="tg-bubble-top">
+              <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}</span>
+              <div class="tg-msg-actions">
+                <button type="button" class="reply-msg-btn" data-reply-msg="${escapeHtml(m.id)}" title="Ответить">↩</button>
+                ${canDelete ? `<button type="button" class="delete-msg-btn" data-delete-msg="${escapeHtml(m.id)}" title="Удалить">✕</button>` : ""}
+              </div>
+            </div>
+            ${replyHtml}
+            ${mediaHtml}
+            ${m.text ? `<div class="tg-msg-text">${formatChatTextWithMentions(m.text)}</div>` : ""}
+            <div class="tg-msg-meta">
+              <span>${escapeHtml(formatTimeOnly(m.createdAt))}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  if (scrollToBottom) {
+    box.scrollTop = box.scrollHeight;
+  }
+
+  updateChatFloatingButtons();
+}
+
+document.getElementById("chatMessages")?.addEventListener("scroll", updateChatFloatingButtons);
+
+document.getElementById("chatInput")?.addEventListener("input", (e) => {
+  const popup = document.getElementById("mentionPopup");
+  if (!popup) return;
+
+  const val = e.target.value;
+  const match = val.match(/(?:^|\s)@([a-zA-Zа-яА-ЯёЁ0-9_.-]*)$/);
+  if (!match) {
+    popup.style.display = "none";
+    return;
+  }
+
+  const query = match[1].toLowerCase();
+  const matchedUsers = state.users
+    .filter((u) => u.nick.toLowerCase().includes(query))
+    .slice(0, 6);
+
+  if (matchedUsers.length === 0) {
+    popup.style.display = "none";
+    return;
+  }
+
+  popup.innerHTML = matchedUsers
+    .map(
+      (u) => `
+      <div class="tg-mention-item" data-pick-nick="${escapeHtml(u.nick)}">
+        ${avatarHtml(u.avatar, u.nick, "avatar-sm")}
+        <span>@${escapeHtml(u.nick)}</span>
+      </div>
+    `
+    )
+    .join("");
+  popup.style.display = "block";
+});
+
+document.getElementById("mentionPopup")?.addEventListener("click", (e) => {
+  const item = e.target.closest(".tg-mention-item");
+  const input = document.getElementById("chatInput");
+  const popup = document.getElementById("mentionPopup");
+  if (!item || !input || !popup) return;
+
+  const nick = item.dataset.pickNick;
+  input.value = input.value.replace(/(^|\s)@[a-zA-Zа-яА-ЯёЁ0-9_.-]*$/, `$1@${nick} `);
+  popup.style.display = "none";
+  input.focus();
+});
+
+document.getElementById("attachMediaBtn")?.addEventListener("click", () => {
+  if (!getCurrentUser()) return openAuthModal(false);
+  document.getElementById("chatMediaFile")?.click();
+});
+
+document.getElementById("chatMediaFile")?.addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    const compressed = await compressImageToDataUrl(file, 900, 0.8);
+    setChatDraftMedia(compressed, file.name);
+  } catch {
+    alert("Не удалось обработать изображение.");
+  }
+});
+
+document.getElementById("attachMediaUrlBtn")?.addEventListener("click", () => {
+  if (!getCurrentUser()) return openAuthModal(false);
+  const url = prompt("Вставь прямую ссылку на картинку или GIF (https://...):");
+  if (!url) return;
+  const trimmed = url.trim();
+  if (!isSafeUrl(trimmed)) {
+    alert("Ссылка должна начинаться с http:// или https://");
+    return;
+  }
+  setChatDraftMedia(trimmed, "Изображение по ссылке");
+});
+
+document.getElementById("removeChatMediaBtn")?.addEventListener("click", clearChatDraftMedia);
+document.getElementById("cancelReplyBtn")?.addEventListener("click", clearChatReply);
+
+document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!supabaseClient) return;
+  const user = getCurrentUser();
+  if (!user) {
+    openAuthModal(false);
+    return;
+  }
+
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!text && !chatDraftMediaUrl) return;
+
+  const payload = {
+    id: "m_" + Date.now(),
+    user_id: user.id,
+    author_nick: user.nick,
+    author_avatar: user.avatar,
+    text,
+    media_url: chatDraftMediaUrl || "",
+    reply_to: chatReplyTarget,
+    created_at: new Date().toISOString()
+  };
+
+  const { error } = await supabaseClient.from("messages").insert(payload);
+  if (error) {
+    alert("Ошибка отправки сообщения: " + error.message);
+    return;
+  }
+
+  input.value = "";
+  const popup = document.getElementById("mentionPopup");
+  if (popup) popup.style.display = "none";
+  clearChatReply();
+  clearChatDraftMedia();
+
+  await refreshFromSupabase();
+  renderChat(true);
+});
+
+document.getElementById("chatMessages")?.addEventListener("click", async (e) => {
+  const userLink = e.target.closest(".user-trigger");
+  if (userLink) {
+    e.preventDefault();
+    openUserProfile(userLink.dataset.userId);
+    return;
+  }
+
+  const mentionInsert = e.target.closest("[data-mention-insert]");
+  if (mentionInsert) {
+    const input = document.getElementById("chatInput");
+    if (input && !input.disabled) {
+      const nick = mentionInsert.dataset.mentionInsert;
+      input.value = `${input.value}${input.value && !input.value.endsWith(" ") ? " " : ""}@${nick} `;
+      input.focus();
+    }
+    return;
+  }
+
+  const mentionTag = e.target.closest(".tg-mention-tag");
+  if (mentionTag) {
+    const nick = mentionTag.dataset.mentionNick.toLowerCase();
+    const foundUser = state.users.find((u) => u.nick.toLowerCase() === nick);
+    if (foundUser) {
+      openUserProfile(foundUser.id);
+    }
+    return;
+  }
+
+  const quoteBox = e.target.closest("[data-scroll-to-msg]");
+  if (quoteBox) {
+    const targetId = quoteBox.dataset.scrollToMsg;
+    const targetEl = document.getElementById("chat-msg-" + targetId);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    return;
+  }
+
+  const replyBtn = e.target.closest(".reply-msg-btn");
+  if (replyBtn) {
+    if (!getCurrentUser()) return openAuthModal(false);
+    const msg = state.messages.find((m) => m.id === replyBtn.dataset.replyMsg);
+    if (msg) setChatReply(msg);
+    return;
+  }
+
+  const delBtn = e.target.closest(".delete-msg-btn");
+  if (delBtn && supabaseClient) {
+    const user = getCurrentUser();
+    if (!user) return;
+    const msgId = delBtn.dataset.deleteMsg;
+    const { error } = await supabaseClient
+      .from("messages")
+      .delete()
+      .eq("id", msgId)
+      .eq("user_id", user.id);
+
+    if (error) {
+      alert("Ошибка удаления сообщения: " + error.message);
+      return;
+    }
+    await refreshFromSupabase();
+    renderChat(false);
+    return;
+  }
+
+  const mediaImg = e.target.closest(".tg-msg-media");
+  if (mediaImg) {
+    window.open(mediaImg.src, "_blank", "noopener");
+  }
+});
+
+document.getElementById("chatSearchInput")?.addEventListener("input", () => renderChat(false));
+
+document.getElementById("scrollChatBottomBtn")?.addEventListener("click", () => {
+  const box = document.getElementById("chatMessages");
+  if (box) box.scrollTop = box.scrollHeight;
+});
+
+document.getElementById("jumpMentionBtn")?.addEventListener("click", () => {
+  const user = getCurrentUser();
+  if (!user) return;
+  const mentions = state.messages.filter((m) => isMessageForCurrentUser(m, user));
+  if (mentions.length === 0) return;
+
+  mentionJumpIndex = (mentionJumpIndex + 1) % mentions.length;
+  const targetMsg = mentions[mentionJumpIndex];
+  const targetEl = document.getElementById("chat-msg-" + targetMsg.id);
+  if (targetEl) {
+    targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+});
+
 // Рендер шапки
 function renderHeader() {
   const user = getCurrentUser();
@@ -709,7 +1155,7 @@ function renderHeader() {
   if (!user) {
     container.innerHTML = `<button id="headerAuthBtn" type="button">Войти / Регистрация</button>`;
     document.getElementById("headerAuthBtn").addEventListener("click", () => openAuthModal(false));
-    notice.textContent = "Чтобы опубликовать пасту, нужно войти или зарегистрироваться.";
+    if (notice) notice.textContent = "Чтобы опубликовать пасту, нужно войти или зарегистрироваться.";
   } else {
     container.innerHTML = `
       <button id="openProfileBtn" class="avatar-btn" type="button">
@@ -717,7 +1163,7 @@ function renderHeader() {
         <span>${escapeHtml(user.nick)}</span>
       </button>`;
     document.getElementById("openProfileBtn").addEventListener("click", () => openUserProfile(user.id));
-    notice.textContent = `Публикация от имени: ${user.nick}`;
+    if (notice) notice.textContent = `Публикация от имени: ${user.nick}`;
   }
 }
 
@@ -1069,6 +1515,7 @@ function renderSinglePastePage() {
 
 function renderAll() {
   renderHeader();
+  renderChat(false);
   if (openedPasteId) {
     renderSinglePastePage();
   } else if (openedUserId) {
