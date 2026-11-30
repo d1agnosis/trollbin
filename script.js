@@ -1269,11 +1269,17 @@ function renderPastes() {
     return;
   }
 
-  const filtered = state.pastes.filter((p) =>
-    p.title.toLowerCase().includes(query) ||
-    p.content.toLowerCase().includes(query) ||
-    p.authorNick.toLowerCase().includes(query)
-  );
+  const filtered = state.pastes
+    .filter((p) =>
+      p.title.toLowerCase().includes(query) ||
+      p.content.toLowerCase().includes(query) ||
+      p.authorNick.toLowerCase().includes(query)
+    )
+    .sort((a, b) => {
+      const viewsDiff = (b.views || 0) - (a.views || 0);
+      if (viewsDiff !== 0) return viewsDiff;
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
 
   document.getElementById("pasteCounter").textContent = `Паст: ${filtered.length} (всего: ${state.pastes.length})`;
 
@@ -1288,7 +1294,10 @@ function renderPastes() {
             ${userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm")}
             <span class="hint">• ${escapeHtml(formatDate(p.createdAt))}</span>
           </div>
-          ${canDelete ? `<button type="button" class="delete-paste-btn" data-delete-paste-id="${escapeHtml(p.id)}">Удалить</button>` : ""}
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;">${ICON_EYE_SVG}<span>${p.views || 0}</span></span>
+            ${canDelete ? `<button type="button" class="delete-paste-btn" data-delete-paste-id="${escapeHtml(p.id)}">Удалить</button>` : ""}
+          </div>
         </div>
         <h3 class="card-title">${escapeHtml(p.title)}</h3>
       </article>
