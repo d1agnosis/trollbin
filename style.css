@@ -732,6 +732,28 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  scrollbar-width: thin;
+  scrollbar-color: #9e2222 #1a1212;
+}
+
+.tg-chat-messages::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.tg-chat-messages::-webkit-scrollbar-track {
+  background: #1a1212;
+  border-left: 1px solid #3b1818;
+}
+
+.tg-chat-messages::-webkit-scrollbar-thumb {
+  background: #8f1d1d;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+
+.tg-chat-messages::-webkit-scrollbar-thumb:hover {
+  background: var(--red);
 }
 
 .tg-msg-row {
