@@ -804,27 +804,18 @@ function renderUsersSearch() {
       const likesCount = Array.isArray(u.likes) ? u.likes.length : 0;
       const dislikesCount = Array.isArray(u.dislikes) ? u.dislikes.length : 0;
       const viewsCount = typeof u.views === "number" ? u.views : 0;
-      const pastesCount = state.pastes.filter((p) => p.userId === u.id).length;
 
       return `
-        <article class="card user-search-card" data-open-user="${escapeHtml(u.id)}">
-          <div class="user-search-banner" ${bannerStyleAttr(u.banner)}></div>
-          <div class="user-search-body">
-            <div class="user-search-row">
-              <div class="user-search-identity">
-                ${avatarHtml(u.avatar, u.nick, "avatar")}
-                <div>
-                  <div class="user-search-nick">${escapeHtml(u.nick)}</div>
-                  <div class="profile-id">ID: ${escapeHtml(u.id)}</div>
-                </div>
-              </div>
-              <button type="button" class="open-user-profile-btn" data-open-user="${escapeHtml(u.id)}">Профиль →</button>
+        <article class="card user-search-card" data-open-user="${escapeHtml(u.id)}" style="cursor: pointer;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+              ${avatarHtml(u.avatar, u.nick, "avatar-sm")}
+              <span style="font-weight: 600;">${escapeHtml(u.nick)}</span>
             </div>
-            <div class="user-search-meta hint">
-              <span>Паст: ${pastesCount}</span>
-              <span>👍 ${likesCount}</span>
-              <span>👎 ${dislikesCount}</span>
-              <span>👁 ${viewsCount}</span>
+            <div class="hint" style="display: flex; align-items: center; gap: 14px; flex-shrink: 0;">
+              <span class="views-stat" style="display: inline-flex; align-items: center; gap: 4px;">${ICON_EYE_SVG}<span>${viewsCount}</span></span>
+              <span class="views-stat" style="display: inline-flex; align-items: center; gap: 4px;">${ICON_LIKE_SVG}<span>${likesCount}</span></span>
+              <span class="views-stat" style="display: inline-flex; align-items: center; gap: 4px;">${ICON_DISLIKE_SVG}<span>${dislikesCount}</span></span>
             </div>
           </div>
         </article>
