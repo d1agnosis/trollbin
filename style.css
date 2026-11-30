@@ -170,6 +170,40 @@ main {
   display: block;
 }
 
+/* Удобный редактор пасты */
+#sec-add .card {
+  padding: 20px;
+}
+
+#pasteContent {
+  min-height: 320px;
+  height: 360px;
+  max-height: 75vh;
+  line-height: 1.45;
+  white-space: pre;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #9e2222 #1a1212;
+}
+
+#pasteContent::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+#pasteContent::-webkit-scrollbar-track {
+  background: #1a1212;
+}
+
+#pasteContent::-webkit-scrollbar-thumb {
+  background: #8f1d1d;
+  border-radius: 3px;
+}
+
+#pasteContent::-webkit-scrollbar-thumb:hover {
+  background: var(--red);
+}
+
 /* Красный ASCII-троллфейс без окна/рамки */
 .ascii-troll {
   color: var(--red);
@@ -1026,5 +1060,10 @@ textarea {
 
   .tg-msg-row {
     max-width: 94%;
+  }
+
+  #pasteContent {
+    min-height: 220px;
+    height: 240px;
   }
 }
