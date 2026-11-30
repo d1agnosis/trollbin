@@ -18,6 +18,7 @@
     </div>
     <button class="nav-btn active" type="button" data-section="home">home</button>
     <button class="nav-btn" type="button" data-section="chat">chat</button>
+    <button class="nav-btn" type="button" data-section="users">users</button>
     <button class="nav-btn" type="button" data-section="add">add past</button>
     <button class="nav-btn" type="button" data-section="info">information</button>
   </aside>
@@ -53,7 +54,7 @@
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⢷⣤⣉⠒⠤⣉⠓⠦⣀⡈⠉⠛⠿⠶⢶⣤⣤⣾⣧⣀⣀⣀⣿⣄⣠⣼⣿⣤⣿⠷⠾⠟⠋⠀⠀⠀⠀⣿⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠿⣶⣄⡉⠒⠤⢌⣑⠲⠤⣀⡀⠀⠀⠀⠈⠍⠉⠉⠉⠉⠉⠁⠀⠀⠀⠀⠀⣠⠏⠀⢰⠀⠀⣿⡄⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠛⠿⢷⣦⣄⡉⠑⠒⠪⠭⢄⣀⣀⠀⠐⠒⠒⠒⠒⠀⠀⠐⠒⠊⠉⠀⢀⡠⠚⠀⠀⢸⡇⠀
-⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠻⢷⣄⡀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠉⠉⠉⠓⠒⠒⠒⠊⠁⠀⠀⠀⢠⣿⠃⠀
+⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠻⢷⣄⡀⠀⠀⠀⠀⠀⠀⠉⠉⠉⠉⠉⠉⠓⠒⠒⠊⠁⠀⠀⠀⢠⣿⠃⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠛⠛⠷⠶⣶⣦⣄⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣠⣴⠟⠁⠀⠀
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠉⠙⠛⠛⠷⠶⠶⠶⠶⠶⠾⠛⠛⠉⠀⠀</pre>
         <h1 class="hero-title">TROLLBIN</h1>
@@ -120,6 +121,20 @@
           <button type="submit" id="chatSendBtn" class="tg-send-btn" title="Отправить">➤</button>
         </form>
       </div>
+    </section>
+
+    <!-- Раздел USERS -->
+    <section id="sec-users" class="section">
+      <div class="card">
+        <div class="row-between" style="margin-bottom: 12px;">
+          <h2>Users</h2>
+          <span id="usersCounter" class="hint"></span>
+        </div>
+        <div class="field">
+          <input id="userSearchInput" type="text" placeholder="Поиск пользователя по нику или ID..." />
+        </div>
+      </div>
+      <div id="usersContainer"></div>
     </section>
 
     <!-- Раздел ADD PAST -->
