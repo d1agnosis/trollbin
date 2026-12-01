@@ -3,6 +3,7 @@ const SUPABASE_ANON_KEY = "sb_publishable_-Ozh_iqj07nBAoBYJoaeuA_PoRevKB4";
 const SESSION_USER_KEY = "trollbin_session_user_v1";
 const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
+const VIEW_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 // Ник или ID владельца, которому доступно добавление и редактирование Fame List
 const OWNER_NICK = "d1agnoz";
@@ -1113,47 +1114,94 @@ async function deletePasteById(pasteId, redirectHome = false) {
   renderAll();
 }
 
+// ===== УЧЁТ ПРОСМОТРОВ С КУЛДАУНОМ 24 ЧАСА =====
+function getViewerIdentityKey() {
+  const user = getCurrentUser();
+  if (user?.id) return `user_${user.id}`;
+  return "guest";
+}
+
+function readViewTimestampsMap(storageKey) {
+  try {
+    // Миграция старого формата массива (если был сохранён ранее)
+    try {
+      sessionStorage.removeItem(storageKey);
+    } catch {
+      // Игнорируем ошибки хранилища
+    }
+
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function writeViewTimestampsMap(storageKey, map) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(map));
+  } catch {
+    // Игнорируем ошибки хранилища
+  }
+}
+
+function canCountViewWith24hCooldown(storageKey, viewerKey, targetId) {
+  if (!targetId) return false;
+  const map = readViewTimestampsMap(storageKey);
+  const entryKey = `${viewerKey}::${targetId}`;
+  const lastViewedAt = Number(map[entryKey] || 0);
+  const now = Date.now();
+
+  if (lastViewedAt > 0 && now - lastViewedAt < VIEW_COOLDOWN_MS) {
+    return false;
+  }
+
+  map[entryKey] = now;
+  writeViewTimestampsMap(storageKey, map);
+  return true;
+}
+
 async function registerPasteView(pasteId) {
   if (!supabaseClient) return;
-  try {
-    const raw = sessionStorage.getItem(VIEWED_PASTES_KEY);
-    const viewed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(viewed) || viewed.includes(pasteId)) return;
+  const paste = state.pastes.find((p) => p.id === pasteId);
+  if (!paste) return;
 
-    const paste = state.pastes.find((p) => p.id === pasteId);
-    if (!paste) return;
+  const viewerKey = getViewerIdentityKey();
+  if (!canCountViewWith24hCooldown(VIEWED_PASTES_KEY, viewerKey, pasteId)) {
+    return;
+  }
 
-    const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
-    const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
-    if (!error) {
-      paste.views = nextViews;
-      viewed.push(pasteId);
-      sessionStorage.setItem(VIEWED_PASTES_KEY, JSON.stringify(viewed));
-    }
-  } catch {
-    // Игнорируем ошибки хранилища сессии
+  const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
+  const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
+  if (!error) {
+    paste.views = nextViews;
   }
 }
 
 async function registerProfileView(userId) {
   if (!supabaseClient) return;
-  try {
-    const raw = sessionStorage.getItem(VIEWED_PROFILES_KEY);
-    const viewed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(viewed) || viewed.includes(userId)) return;
+  const targetUser = state.users.find((u) => u.id === userId);
+  if (!targetUser) return;
 
-    const targetUser = state.users.find((u) => u.id === userId);
-    if (!targetUser) return;
+  const currentUser = getCurrentUser();
+  if (currentUser && String(currentUser.id) === String(userId)) {
+    return;
+  }
 
-    const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
-    const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
-    if (!error) {
-      targetUser.views = nextViews;
-      viewed.push(userId);
-      sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
-    }
-  } catch {
-    // Игнорируем ошибки хранилища сессии
+  const viewerKey = getViewerIdentityKey();
+  if (!canCountViewWith24hCooldown(VIEWED_PROFILES_KEY, viewerKey, userId)) {
+    return;
+  }
+
+  const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
+  const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
+  if (!error) {
+    targetUser.views = nextViews;
   }
 }
 
@@ -1700,7 +1748,7 @@ function renderPastes() {
 }
 
 // Рендер профиля пользователя (?user=ID)
-function renderUserProfilePage() {
+async function renderUserProfilePage() {
   document.getElementById("homeHeroBlock").style.display = "none";
   const list = document.getElementById("pastesContainer");
 
@@ -1723,7 +1771,7 @@ function renderUserProfilePage() {
     return;
   }
 
-  registerProfileView(targetUser.id);
+  await registerProfileView(targetUser.id);
   document.title = `${targetUser.nick} // Профиль TROLLBIN`;
   const userPastes = state.pastes.filter((p) => p.userId === targetUser.id && !isAnonymousPaste(p));
   const profileViews = typeof targetUser.views === "number" ? targetUser.views : 0;
@@ -1960,7 +2008,7 @@ function renderUserProfilePage() {
 }
 
 // Рендер развёрнутой пасты в новой вкладке (?paste=ID)
-function renderSinglePastePage() {
+async function renderSinglePastePage() {
   document.getElementById("homeHeroBlock").style.display = "none";
   const list = document.getElementById("pastesContainer");
 
@@ -1987,7 +2035,7 @@ function renderSinglePastePage() {
     return;
   }
 
-  registerPasteView(paste.id);
+  await registerPasteView(paste.id);
   const anon = isAnonymousPaste(paste);
   const authorProfile = getUserById(paste.userId, paste.authorNick, paste.authorAvatar);
   const authorBlock = anon
