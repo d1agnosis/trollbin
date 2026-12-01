@@ -158,9 +158,13 @@ aside.drawer.open {
 main {
   flex: 1;
   width: 100%;
-  max-width: 1100px;
+  max-width: 820px;
   margin: 24px auto;
-  padding: 0 16px 95px;
+  padding: 0 16px 60px;
+}
+
+body:has(.profile-layout) main {
+  max-width: 1180px;
 }
 
 .section {
@@ -669,9 +673,52 @@ textarea:focus {
 }
 
 /* Страница профиля пользователя */
+.profile-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+}
+
+.profile-main-col {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.profile-main-col > .profile-card {
+  margin-bottom: 0;
+  width: 100%;
+}
+
+.profile-main-col > h3 {
+  margin: 4px 0 2px;
+  font-size: 16px;
+}
+
+.profile-main-col > .paste-card,
+.profile-main-col > .card.hint {
+  margin-top: 0;
+  margin-bottom: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
 .profile-card {
   padding: 0;
   overflow: hidden;
+  margin-bottom: 0;
+}
+
+.profile-comments-panel {
+  grid-column: 2;
+  grid-row: 1;
+  width: 340px;
+  margin-bottom: 0;
 }
 
 .profile-banner {
@@ -751,21 +798,55 @@ textarea:focus {
 }
 
 .comments-header {
-  position: relative;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: space-between;
+  gap: 10px;
   min-height: 32px;
   margin-bottom: 10px;
 }
 
 .comments-header .comments-title {
+  flex: 1;
   text-align: center;
 }
 
-.comments-header #toggleCommentsBtn {
-  position: absolute;
-  right: 0;
+.comments-header #toggleCommentsBtn,
+.comments-header #toggleProfileCommentsBtn {
+  position: static;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+#profileCommentsList,
+#commentsList {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #9e2222 #1a1212;
+}
+
+#profileCommentsList::-webkit-scrollbar,
+#commentsList::-webkit-scrollbar {
+  width: 7px;
+}
+
+#profileCommentsList::-webkit-scrollbar-track,
+#commentsList::-webkit-scrollbar-track {
+  background: #1a1212;
+  border-radius: 3px;
+}
+
+#profileCommentsList::-webkit-scrollbar-thumb,
+#commentsList::-webkit-scrollbar-thumb {
+  background: #8f1d1d;
+  border-radius: 3px;
+}
+
+#profileCommentsList::-webkit-scrollbar-thumb:hover,
+#commentsList::-webkit-scrollbar-thumb:hover {
+  background: var(--red);
 }
 
 .comment {
@@ -1310,6 +1391,19 @@ textarea {
   border-color: var(--red);
   color: var(--text);
   font-weight: bold;
+}
+
+@media (max-width: 900px) {
+  .profile-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .profile-main-col,
+  .profile-comments-panel {
+    grid-column: 1;
+    grid-row: auto;
+    width: 100%;
+  }
 }
 
 @media (max-width: 680px) {
