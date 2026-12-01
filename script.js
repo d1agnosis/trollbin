@@ -3,11 +3,8 @@ const SUPABASE_ANON_KEY = "sb_publishable_-Ozh_iqj07nBAoBYJoaeuA_PoRevKB4";
 const SESSION_USER_KEY = "trollbin_session_user_v1";
 const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
-const PROFILE_COOLDOWN_KEY = "trollbin_profile_cooldown_v1";
-const PINNED_CHAT_STORAGE_KEY = "trollbin_pinned_chat_v1";
-const COOLDOWN_24H_MS = 24 * 60 * 60 * 1000;
 
-// Ник или ID владельца, которому доступно добавление и редактирование Fame List и закрепление в чате
+// Ник или ID владельца, которому доступно добавление и редактирование Fame List
 const OWNER_NICK = "d1agnoz";
 
 const FAME_COLOR_PRESETS = [
@@ -24,7 +21,7 @@ const DEFAULT_FAME_PERSONS = [
     id: "fame_d1agnoz",
     nick: "d1agnoz",
     badge: "FOUNDER // LEGEND",
-    avatar: "trollface-circle.png",
+    avatar: "remake_ruler__head__by_mrzenithlord_dfujayp-fullview.png",
     shortDesc: "Создатель архива TROLLBIN и главный архитектор движухи.",
     fullDesc:
       "d1agnoz — основатель проекта TROLLBIN.\n\nИзвестен в узких кругах Telegram и Discord как создатель минималистичных архивов и один из ключевых персонажей комьюнити.\n\nСтатус: Активен.",
@@ -87,46 +84,19 @@ const BANNER_PRESETS = [
   }
 ];
 
-function loadLocalPinnedMessage() {
-  try {
-    const raw = localStorage.getItem(PINNED_CHAT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveLocalPinnedMessage(pinned) {
-  try {
-    if (pinned) {
-      localStorage.setItem(PINNED_CHAT_STORAGE_KEY, JSON.stringify(pinned));
-    } else {
-      localStorage.removeItem(PINNED_CHAT_STORAGE_KEY);
-    }
-  } catch {
-    // Игнорируем ошибки хранилища
-  }
-}
-
 let state = {
   users: [],
   currentUserId: loadSessionUserId(),
   pastes: [],
   messages: [],
-  pinnedMessage: loadLocalPinnedMessage(),
   famePersons: [...DEFAULT_FAME_PERSONS],
   loaded: false
 };
 
 let commentsCollapsed = false;
-let profileCommentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let draftFameAvatarUrl = "";
 let realtimeChannel = null;
-let lastWindowWidth = window.innerWidth;
-let commentInteractionUntil = 0;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
@@ -135,22 +105,6 @@ let mentionJumpIndex = -1;
 const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
 let openedUserId = urlParams.get("user");
-
-function touchCommentInteraction(ms = 6000) {
-  commentInteractionUntil = Date.now() + ms;
-}
-
-function isCommentBusy() {
-  if (Date.now() < commentInteractionUntil) return true;
-  const activeEl = document.activeElement;
-  if (!activeEl) return false;
-  return Boolean(
-    activeEl.id === "profileCommentInput" ||
-      activeEl.closest("#profileCommentForm") ||
-      activeEl.closest("#singleCommentForm") ||
-      activeEl.closest(".profile-comments-sidebar")
-  );
-}
 
 function loadSessionUserId() {
   try {
@@ -172,55 +126,6 @@ function saveSessionUserId(userId) {
   }
 }
 
-function loadCooldownMap() {
-  try {
-    const raw = localStorage.getItem(PROFILE_COOLDOWN_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveCooldownMap(map) {
-  try {
-    localStorage.setItem(PROFILE_COOLDOWN_KEY, JSON.stringify(map));
-  } catch {
-    // Игнорируем ошибки хранилища
-  }
-}
-
-function getActorKey() {
-  const user = getCurrentUser();
-  return user ? `user_${user.id}` : "guest";
-}
-
-function getCooldownRemainingMs(actionType, targetId) {
-  const map = loadCooldownMap();
-  const key = `${getActorKey()}__${actionType}__${targetId}`;
-  const lastTs = Number(map[key] || 0);
-  if (!lastTs) return 0;
-  const diff = Date.now() - lastTs;
-  return diff >= COOLDOWN_24H_MS ? 0 : COOLDOWN_24H_MS - diff;
-}
-
-function markCooldownNow(actionType, targetId) {
-  const map = loadCooldownMap();
-  const key = `${getActorKey()}__${actionType}__${targetId}`;
-  map[key] = Date.now();
-  saveCooldownMap(map);
-}
-
-function formatCooldownDuration(ms) {
-  const totalMinutes = Math.max(1, Math.ceil(ms / 60000));
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  if (hours > 0) {
-    return `${hours} ч ${minutes} мин`;
-  }
-  return `${minutes} мин`;
-}
-
 function isOwnerUser() {
   const user = getCurrentUser();
   if (!user) return false;
@@ -236,10 +141,6 @@ function sanitizeHexColor(color) {
 
 function isAnonymousPaste(paste) {
   return Boolean(paste && (paste.isAnonymous || paste.authorNick === "Anonymous"));
-}
-
-function isAnonymousComment(comment) {
-  return Boolean(comment && (comment.isAnonymous || comment.authorNick === "Anonymous"));
 }
 
 function anonymousAuthorHtml(avatarClass = "avatar-sm") {
@@ -278,8 +179,7 @@ function normalizeUserRow(row) {
     banner: row.banner || BANNER_PRESETS[0].css,
     views: typeof row.views === "number" && row.views >= 0 ? row.views : 0,
     likes: Array.isArray(row.likes) ? row.likes : [],
-    dislikes: Array.isArray(row.dislikes) ? row.dislikes : [],
-    profileComments: Array.isArray(row.profile_comments) ? row.profile_comments : []
+    dislikes: Array.isArray(row.dislikes) ? row.dislikes : []
   };
 }
 
@@ -336,12 +236,11 @@ async function refreshFromSupabase() {
     return;
   }
 
-  const [usersRes, pastesRes, messagesRes, fameRes, chatMetaRes] = await Promise.all([
+  const [usersRes, pastesRes, messagesRes, fameRes] = await Promise.all([
     supabaseClient.from("profiles").select("*"),
     supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
     supabaseClient.from("messages").select("*").limit(200),
-    supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true }),
-    supabaseClient.from("chat_meta").select("pinned_message").eq("id", "main").maybeSingle()
+    supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true })
   ]);
 
   if (usersRes.error) {
@@ -360,15 +259,6 @@ async function refreshFromSupabase() {
     console.warn("Ошибка загрузки чата:", messagesRes.error);
   } else if (Array.isArray(messagesRes.data)) {
     state.messages = sortMessagesByTime(messagesRes.data.map(normalizeMessageRow));
-  }
-
-  if (chatMetaRes && !chatMetaRes.error) {
-    const serverPinned =
-      chatMetaRes.data && chatMetaRes.data.pinned_message && typeof chatMetaRes.data.pinned_message === "object"
-        ? chatMetaRes.data.pinned_message
-        : null;
-    state.pinnedMessage = serverPinned;
-    saveLocalPinnedMessage(serverPinned);
   }
 
   if (!fameRes.error && Array.isArray(fameRes.data)) {
@@ -391,33 +281,19 @@ function subscribeRealtime() {
     .channel("trollbin-live-sync")
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
-      if (!isCommentBusy()) {
-        renderAll();
-      }
+      renderAll();
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async () => {
       await refreshFromSupabase();
-      if (!isCommentBusy()) {
-        renderAll();
-      }
+      renderAll();
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async () => {
       await refreshFromSupabase();
-      if (!isCommentBusy()) {
-        renderChat(true);
-      }
-    })
-    .on("postgres_changes", { event: "*", schema: "public", table: "chat_meta" }, async () => {
-      await refreshFromSupabase();
-      if (!isCommentBusy()) {
-        renderChat(false);
-      }
+      renderChat(true);
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "fame_persons" }, async () => {
       await refreshFromSupabase();
-      if (!isCommentBusy()) {
-        renderFameList();
-      }
+      renderFameList();
     })
     .subscribe((status) => {
       if (status === "CHANNEL_ERROR") {
@@ -440,8 +316,7 @@ function getUserById(userId, fallbackNick = "Unknown", fallbackAvatar = "") {
     banner: BANNER_PRESETS[0].css,
     views: 0,
     likes: [],
-    dislikes: [],
-    profileComments: []
+    dislikes: []
   };
 }
 
@@ -1208,55 +1083,46 @@ async function deletePasteById(pasteId, redirectHome = false) {
 }
 
 async function registerPasteView(pasteId) {
-  if (!supabaseClient || !pasteId) return;
-  if (getCooldownRemainingMs("paste_view", pasteId) > 0) return;
+  if (!supabaseClient) return;
+  try {
+    const raw = sessionStorage.getItem(VIEWED_PASTES_KEY);
+    const viewed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(viewed) || viewed.includes(pasteId)) return;
 
-  const paste = state.pastes.find((p) => p.id === pasteId);
-  if (!paste) return;
+    const paste = state.pastes.find((p) => p.id === pasteId);
+    if (!paste) return;
 
-  const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
-  const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
-  if (!error) {
-    paste.views = nextViews;
-    markCooldownNow("paste_view", pasteId);
-    try {
-      const raw = sessionStorage.getItem(VIEWED_PASTES_KEY);
-      const viewed = raw ? JSON.parse(raw) : [];
-      if (Array.isArray(viewed) && !viewed.includes(pasteId)) {
-        viewed.push(pasteId);
-        sessionStorage.setItem(VIEWED_PASTES_KEY, JSON.stringify(viewed));
-      }
-    } catch {
-      // Игнорируем ошибки хранилища сессии
+    const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
+    const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
+    if (!error) {
+      paste.views = nextViews;
+      viewed.push(pasteId);
+      sessionStorage.setItem(VIEWED_PASTES_KEY, JSON.stringify(viewed));
     }
+  } catch {
+    // Игнорируем ошибки хранилища сессии
   }
 }
 
 async function registerProfileView(userId) {
-  if (!supabaseClient || !userId) return;
-  const currentUser = getCurrentUser();
-  if (currentUser && currentUser.id === userId) return;
+  if (!supabaseClient) return;
+  try {
+    const raw = sessionStorage.getItem(VIEWED_PROFILES_KEY);
+    const viewed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(viewed) || viewed.includes(userId)) return;
 
-  if (getCooldownRemainingMs("view", userId) > 0) return;
+    const targetUser = state.users.find((u) => u.id === userId);
+    if (!targetUser) return;
 
-  const targetUser = state.users.find((u) => u.id === userId);
-  if (!targetUser) return;
-
-  const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
-  const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
-  if (!error) {
-    targetUser.views = nextViews;
-    markCooldownNow("view", userId);
-    try {
-      const raw = sessionStorage.getItem(VIEWED_PROFILES_KEY);
-      const viewed = raw ? JSON.parse(raw) : [];
-      if (Array.isArray(viewed) && !viewed.includes(userId)) {
-        viewed.push(userId);
-        sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
-      }
-    } catch {
-      // Игнорируем ошибки хранилища сессии
+    const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
+    const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
+    if (!error) {
+      targetUser.views = nextViews;
+      viewed.push(userId);
+      sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
     }
+  } catch {
+    // Игнорируем ошибки хранилища сессии
   }
 }
 
@@ -1321,104 +1187,7 @@ document.getElementById("usersContainer")?.addEventListener("click", (e) => {
   }
 });
 
-// ===== ГЛОБАЛЬНЫЙ ЧАТ (TELEGRAM STYLE + ЗАКРЕП СОЗДАТЕЛЕМ) =====
-async function persistPinnedMessage(pinnedObj) {
-  state.pinnedMessage = pinnedObj || null;
-  saveLocalPinnedMessage(state.pinnedMessage);
-
-  if (supabaseClient) {
-    const { error } = await supabaseClient
-      .from("chat_meta")
-      .upsert(
-        {
-          id: "main",
-          pinned_message: state.pinnedMessage,
-          updated_at: new Date().toISOString()
-        },
-        { onConflict: "id" }
-      );
-    if (error) {
-      console.warn("Не удалось сохранить закреп в chat_meta:", error.message);
-    }
-  }
-}
-
-async function setPinnedChatMessage(msg) {
-  if (!isOwnerUser() || !msg) return;
-  const payload = {
-    id: msg.id,
-    userId: msg.userId,
-    authorNick: msg.authorNick,
-    text: msg.text || (msg.mediaUrl ? "Фото / Медиа" : "Сообщение")
-  };
-  await persistPinnedMessage(payload);
-  renderChat(false);
-}
-
-async function unpinChatMessage() {
-  if (!isOwnerUser()) return;
-  await persistPinnedMessage(null);
-  renderChat(false);
-}
-
-function ensurePinnedBannerElement() {
-  const box = document.getElementById("chatMessages");
-  if (!box || !box.parentElement) return null;
-
-  let banner = document.getElementById("chatPinnedBanner");
-  if (!banner) {
-    banner = document.createElement("div");
-    banner.id = "chatPinnedBanner";
-    banner.style.cssText =
-      "display: none; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; margin-bottom: 8px; border-left: 3px solid #ff3333; background: rgba(255, 51, 51, 0.08); border-radius: 6px; cursor: pointer;";
-    box.parentElement.insertBefore(banner, box);
-  }
-  return banner;
-}
-
-function renderPinnedBanner() {
-  const banner = ensurePinnedBannerElement();
-  if (!banner) return;
-
-  const pinned = state.pinnedMessage;
-  if (!pinned) {
-    banner.style.display = "none";
-    banner.innerHTML = "";
-    return;
-  }
-
-  const canManagePin = isOwnerUser();
-  banner.style.display = "flex";
-  banner.dataset.scrollPinnedId = pinned.id || "";
-  banner.innerHTML = `
-    <div style="min-width: 0; flex: 1;">
-      <div style="font-size: 12px; font-weight: 700; color: #ff5555;">📌 Закреплено • ${escapeHtml(pinned.authorNick || "Сообщение")}</div>
-      <div style="font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(pinned.text || "Сообщение")}</div>
-    </div>
-    ${canManagePin ? `<button type="button" id="unpinChatMessageBtn" title="Убрать закреп" style="flex-shrink: 0; padding: 4px 8px; font-size: 12px;">Убрать</button>` : ""}
-  `;
-}
-
-document.addEventListener("click", async (e) => {
-  const unpinBtn = e.target.closest("#unpinChatMessageBtn");
-  if (unpinBtn) {
-    e.stopPropagation();
-    await unpinChatMessage();
-    return;
-  }
-
-  const banner = e.target.closest("#chatPinnedBanner");
-  if (banner) {
-    const targetId = banner.dataset.scrollPinnedId;
-    if (targetId) {
-      const targetEl = document.getElementById("chat-msg-" + targetId);
-      if (targetEl) {
-        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
-    }
-  }
-});
-
+// ===== ГЛОБАЛЬНЫЙ ЧАТ (TELEGRAM STYLE) =====
 function isMessageForCurrentUser(msg, user) {
   if (!user || !msg || msg.userId === user.id) return false;
   const nickLower = (user.nick || "").toLowerCase();
@@ -1516,10 +1285,8 @@ function renderChat(scrollToBottom = false) {
   if (!box) return;
 
   syncFooterVisibility();
-  renderPinnedBanner();
 
   const user = getCurrentUser();
-  const canPin = isOwnerUser();
   if (membersStat) {
     membersStat.textContent = `${state.users.length} участников • ${state.messages.length} сообщений`;
   }
@@ -1545,8 +1312,8 @@ function renderChat(scrollToBottom = false) {
   const visibleMessages = filterQuery
     ? sortedMessages.filter(
         (m) =>
-          m.text.toLowerCase().includes(query) ||
-          m.authorNick.toLowerCase().includes(query)
+          m.text.toLowerCase().includes(filterQuery) ||
+          m.authorNick.toLowerCase().includes(filterQuery)
       )
     : sortedMessages;
 
@@ -1562,7 +1329,6 @@ function renderChat(scrollToBottom = false) {
       const isOwn = Boolean(user && user.id === m.userId);
       const canDelete = isOwn;
       const isMentioned = isMessageForCurrentUser(m, user);
-      const isPinned = Boolean(state.pinnedMessage && state.pinnedMessage.id === m.id);
 
       const replyHtml = m.replyTo
         ? `
@@ -1578,10 +1344,6 @@ function renderChat(scrollToBottom = false) {
           ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" class="tg-msg-media" />`
           : "";
 
-      const pinBtnHtml = canPin
-        ? `<button type="button" class="${isPinned ? "unpin-msg-btn" : "pin-msg-btn"}" data-pin-msg="${escapeHtml(m.id)}" title="${isPinned ? "Открепить сообщение" : "Закрепить сообщение"}">${isPinned ? "📌✕" : "📌"}</button>`
-        : "";
-
       return `
         <div class="tg-msg-row ${isOwn ? "own" : ""}" id="chat-msg-${escapeHtml(m.id)}" data-msg-id="${escapeHtml(m.id)}">
           <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
@@ -1589,9 +1351,8 @@ function renderChat(scrollToBottom = false) {
           </a>
           <div class="tg-bubble ${isMentioned ? "mentioned" : ""}">
             <div class="tg-bubble-top">
-              <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}${isPinned ? " • 📌" : ""}</span>
+              <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}</span>
               <div class="tg-msg-actions">
-                ${pinBtnHtml}
                 <button type="button" class="reply-msg-btn" data-reply-msg="${escapeHtml(m.id)}" title="Ответить">↩</button>
                 ${canDelete ? `<button type="button" class="delete-msg-btn" data-delete-msg="${escapeHtml(m.id)}" title="Удалить">✕</button>` : ""}
               </div>
@@ -1742,19 +1503,6 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     return;
   }
 
-  const pinBtn = e.target.closest("[data-pin-msg]");
-  if (pinBtn) {
-    if (!isOwnerUser()) return;
-    const msgId = pinBtn.dataset.pinMsg;
-    if (state.pinnedMessage && state.pinnedMessage.id === msgId) {
-      await unpinChatMessage();
-    } else {
-      const msg = state.messages.find((m) => m.id === msgId);
-      if (msg) await setPinnedChatMessage(msg);
-    }
-    return;
-  }
-
   const mentionInsert = e.target.closest("[data-mention-insert]");
   if (mentionInsert) {
     const input = document.getElementById("chatInput");
@@ -1808,9 +1556,6 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     if (error) {
       alert("Ошибка удаления сообщения: " + error.message);
       return;
-    }
-    if (state.pinnedMessage && state.pinnedMessage.id === msgId && isOwnerUser()) {
-      await unpinChatMessage();
     }
     await refreshFromSupabase();
     renderChat(false);
@@ -1923,65 +1668,6 @@ function renderPastes() {
   }).join("") || `<div class="card hint">Паст пока нет.</div>`;
 }
 
-function buildProfileCommentElement(c, currentUser, isOwnProfile) {
-  const isAnon = isAnonymousComment(c);
-  const canDeleteProfileComment = Boolean(
-    currentUser && ((c.userId && currentUser.id === c.userId) || isOwnProfile)
-  );
-  const commentAuthor = getUserById(c.userId, c.authorNick, c.authorAvatar);
-  const authorDisplay = isAnon
-    ? anonymousAuthorHtml("avatar-sm")
-    : userLinkHtml(commentAuthor.id, commentAuthor.nick, commentAuthor.avatar, "avatar-sm");
-
-  const wrapper = document.createElement("div");
-  wrapper.className = "comment";
-  wrapper.dataset.profileCommentId = c.id;
-  wrapper.innerHTML = `
-    <div class="row-between" style="margin-bottom: 4px;">
-      <div class="comment-head" style="margin-bottom: 0;">
-        ${authorDisplay}
-        <span class="hint">• ${escapeHtml(formatDate(c.createdAt))}</span>
-      </div>
-      ${canDeleteProfileComment ? `<button type="button" class="delete-profile-comment-btn" data-profile-comment-id="${escapeHtml(c.id)}">Удалить</button>` : ""}
-    </div>
-    <div>${escapeHtml(c.text)}</div>
-  `;
-  return wrapper;
-}
-
-function attachDeleteProfileCommentListener(btn, targetUser) {
-  btn.addEventListener("click", async () => {
-    touchCommentInteraction(5000);
-    if (!supabaseClient) return;
-    const curUser = getCurrentUser();
-    if (!curUser) return;
-
-    const commentId = btn.dataset.profileCommentId;
-    const freshTarget = state.users.find((u) => u.id === targetUser.id);
-    if (!freshTarget) return;
-
-    const ownerOfProfile = curUser.id === freshTarget.id;
-    const nextComments = (freshTarget.profileComments || []).filter(
-      (c) => !(c.id === commentId && (ownerOfProfile || c.userId === curUser.id))
-    );
-
-    freshTarget.profileComments = nextComments;
-    const rowEl = btn.closest(`.comment[data-profile-comment-id="${CSS.escape(commentId)}"]`);
-    if (rowEl) rowEl.remove();
-    const titleEl = document.getElementById("profileCommentsTitle");
-    if (titleEl) titleEl.textContent = `Комментарии профиля (${nextComments.length})`;
-
-    const { error } = await supabaseClient
-      .from("profiles")
-      .update({ profile_comments: nextComments })
-      .eq("id", freshTarget.id);
-
-    if (error) {
-      alert("Ошибка удаления комментария: " + error.message);
-    }
-  });
-}
-
 // Рендер профиля пользователя (?user=ID)
 function renderUserProfilePage() {
   document.getElementById("homeHeroBlock").style.display = "none";
@@ -2017,42 +1703,6 @@ function renderUserProfilePage() {
   const userDislikedProfile = Boolean(currentUser && targetUser.dislikes.includes(currentUser.id));
   const isOwnProfile = Boolean(currentUser && currentUser.id === targetUser.id);
 
-  const likeCooldownRem = getCooldownRemainingMs("like", targetUser.id);
-  const dislikeCooldownRem = getCooldownRemainingMs("dislike", targetUser.id);
-  const viewCooldownRem = getCooldownRemainingMs("view", targetUser.id);
-  const cooldownHintText =
-    likeCooldownRem > 0 || dislikeCooldownRem > 0 || viewCooldownRem > 0
-      ? `Кулдаун 24ч: лайк ${likeCooldownRem > 0 ? formatCooldownDuration(likeCooldownRem) : "готов"}, дизлайк ${dislikeCooldownRem > 0 ? formatCooldownDuration(dislikeCooldownRem) : "готов"}, просмотр ${viewCooldownRem > 0 ? formatCooldownDuration(viewCooldownRem) : "готов"}`
-      : "Просмотры, лайки и дизлайки добавляются раз в 24 часа";
-
-  const profileComments = Array.isArray(targetUser.profileComments) ? targetUser.profileComments : [];
-  const profileCommentsHtml =
-    profileComments
-      .map((c) => {
-        const isAnon = isAnonymousComment(c);
-        const canDeleteProfileComment = Boolean(
-          currentUser && ((c.userId && currentUser.id === c.userId) || isOwnProfile)
-        );
-        const commentAuthor = getUserById(c.userId, c.authorNick, c.authorAvatar);
-        const authorDisplay = isAnon
-          ? anonymousAuthorHtml("avatar-sm")
-          : userLinkHtml(commentAuthor.id, commentAuthor.nick, commentAuthor.avatar, "avatar-sm");
-
-        return `
-          <div class="comment" data-profile-comment-id="${escapeHtml(c.id)}">
-            <div class="row-between" style="margin-bottom: 4px;">
-              <div class="comment-head" style="margin-bottom: 0;">
-                ${authorDisplay}
-                <span class="hint">• ${escapeHtml(formatDate(c.createdAt))}</span>
-              </div>
-              ${canDeleteProfileComment ? `<button type="button" class="delete-profile-comment-btn" data-profile-comment-id="${escapeHtml(c.id)}">Удалить</button>` : ""}
-            </div>
-            <div>${escapeHtml(c.text)}</div>
-          </div>
-        `;
-      })
-      .join("") || `<div class="hint" id="emptyProfileCommentsHint" style="margin-bottom: 10px;">Комментариев на профиле пока нет.</div>`;
-
   const userPastesHtml = userPastes.map((p) => {
     const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
     return `
@@ -2066,78 +1716,38 @@ function renderUserProfilePage() {
     `;
   }).join("") || `<div class="card hint">Пользователь ещё не опубликовал ни одной пасты.</div>`;
 
-  const isNarrow = window.innerWidth <= 1120;
-  const sidebarPosition = isNarrow || isMobileViewport() ? "static" : "sticky";
-
   list.innerHTML = `
-    <div style="${isNarrow ? "" : "width: min(1180px, calc(100vw - 40px)); margin-left: 50%; transform: translateX(-50%);"}">
-      <div class="single-topbar">
-        <a href="index.html"><button type="button">← На главную</button></a>
-        ${isOwnProfile ? `<button type="button" id="editOwnProfileBtn">Настройки профиля</button>` : ""}
-      </div>
+    <div class="single-topbar">
+      <a href="index.html"><button type="button">← На главную</button></a>
+      ${isOwnProfile ? `<button type="button" id="editOwnProfileBtn">Настройки профиля</button>` : ""}
+    </div>
 
-      <div class="profile-layout-grid" style="display: grid; grid-template-columns: ${isNarrow ? "1fr" : "minmax(0, 1fr) 330px"}; gap: 20px; align-items: start;">
-        <div class="profile-main-col" style="min-width: 0;">
-          <article class="card profile-card" style="margin-bottom: 0;">
-            <div class="profile-banner" ${bannerStyleAttr(targetUser.banner)}></div>
-            <div class="profile-body">
-              <div class="profile-header-row">
-                <div class="profile-identity">
-                  ${avatarHtml(targetUser.avatar, targetUser.nick, "avatar-lg")}
-                  <div>
-                    <h2 class="profile-nick">${escapeHtml(targetUser.nick)}</h2>
-                    <div class="profile-id">ID аккаунта: ${escapeHtml(targetUser.id)}</div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="reactions-bar profile-reactions-bar">
-                <div class="reaction-group">
-                  <button type="button" id="likeProfileBtn" class="reaction-btn ${userLikedProfile ? "active" : ""}">${ICON_LIKE_SVG}<span>${profileLikes}</span></button>
-                  <button type="button" id="dislikeProfileBtn" class="reaction-btn ${userDislikedProfile ? "active" : ""}">${ICON_DISLIKE_SVG}<span>${profileDislikes}</span></button>
-                </div>
-                <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${profileViews}</span></span>
-              </div>
-              <div class="hint" id="profileCooldownStatus" style="margin-top: 8px;">${escapeHtml(cooldownHintText)}</div>
+    <article class="card profile-card">
+      <div class="profile-banner" ${bannerStyleAttr(targetUser.banner)}></div>
+      <div class="profile-body">
+        <div class="profile-header-row">
+          <div class="profile-identity">
+            ${avatarHtml(targetUser.avatar, targetUser.nick, "avatar-lg")}
+            <div>
+              <h2 class="profile-nick">${escapeHtml(targetUser.nick)}</h2>
+              <div class="profile-id">ID аккаунта: ${escapeHtml(targetUser.id)}</div>
             </div>
-          </article>
-
-          <h3 style="margin: 20px 0 12px;">Пасты пользователя (${userPastes.length})</h3>
-          ${userPastesHtml}
+          </div>
         </div>
 
-        <aside class="card profile-comments-sidebar" style="margin: 0; position: ${sidebarPosition}; top: 16px;">
-          <div class="comments-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;">
-            <span class="hint comments-title" id="profileCommentsTitle" style="margin: 0;">Комментарии профиля (${profileComments.length})</span>
-            <button type="button" id="toggleProfileCommentsBtn" style="margin-left: auto; flex-shrink: 0;">${profileCommentsCollapsed ? "Развернуть" : "Свернуть"}</button>
+        <div class="reactions-bar profile-reactions-bar">
+          <div class="reaction-group">
+            <button type="button" id="likeProfileBtn" class="reaction-btn ${userLikedProfile ? "active" : ""}">${ICON_LIKE_SVG}<span>${profileLikes}</span></button>
+            <button type="button" id="dislikeProfileBtn" class="reaction-btn ${userDislikedProfile ? "active" : ""}">${ICON_DISLIKE_SVG}<span>${profileDislikes}</span></button>
           </div>
-
-          <div id="profileCommentsBody" style="display: ${profileCommentsCollapsed ? "none" : "block"};">
-            <div id="profileCommentsList" style="max-height: 380px; overflow-y: auto; margin-bottom: 10px; padding-right: 4px;">
-              ${profileCommentsHtml}
-            </div>
-
-            <form id="profileCommentForm" class="comment-form" style="flex-direction: column; align-items: stretch; gap: 8px;">
-              <input id="profileCommentInput" type="text" maxlength="400" required placeholder="${currentUser ? "Оставить комментарий..." : "Войдите, чтобы писать"}" ${currentUser ? "" : "disabled"} />
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-                <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px;">
-                  <input id="profileCommentAnon" type="checkbox" ${currentUser ? "" : "disabled"} />
-                  <span>Анонимно</span>
-                </label>
-                <button type="submit" ${currentUser ? "" : "disabled"}>Отправить</button>
-              </div>
-            </form>
-          </div>
-        </aside>
+          <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${profileViews}</span></span>
+        </div>
       </div>
-    </div>
-  `;
+    </article>
 
-  const commentInputEl = document.getElementById("profileCommentInput");
-  if (commentInputEl) {
-    commentInputEl.addEventListener("focus", () => touchCommentInteraction(8000));
-    commentInputEl.addEventListener("input", () => touchCommentInteraction(8000));
-  }
+    <h3 style="margin: 20px 0 12px;">Пасты пользователя (${userPastes.length})</h3>
+    ${userPastesHtml}
+  `;
 
   const editBtn = document.getElementById("editOwnProfileBtn");
   if (editBtn) {
@@ -2150,12 +1760,6 @@ function renderUserProfilePage() {
     if (!curUser) return openAuthModal(false);
     const freshTarget = state.users.find((u) => u.id === targetUser.id);
     if (!freshTarget) return;
-
-    const rem = getCooldownRemainingMs("like", freshTarget.id);
-    if (rem > 0) {
-      alert(`Повторно поставить лайк этому профилю можно через ${formatCooldownDuration(rem)} (раз в 24 часа).`);
-      return;
-    }
 
     const hadLike = freshTarget.likes.includes(curUser.id);
     const nextLikes = freshTarget.likes.filter((id) => id !== curUser.id);
@@ -2170,7 +1774,6 @@ function renderUserProfilePage() {
     if (!error) {
       freshTarget.likes = nextLikes;
       freshTarget.dislikes = nextDislikes;
-      markCooldownNow("like", freshTarget.id);
       renderAll();
     }
   });
@@ -2181,12 +1784,6 @@ function renderUserProfilePage() {
     if (!curUser) return openAuthModal(false);
     const freshTarget = state.users.find((u) => u.id === targetUser.id);
     if (!freshTarget) return;
-
-    const rem = getCooldownRemainingMs("dislike", freshTarget.id);
-    if (rem > 0) {
-      alert(`Повторно поставить дизлайк этому профилю можно через ${formatCooldownDuration(rem)} (раз в 24 часа).`);
-      return;
-    }
 
     const hadDislike = freshTarget.dislikes.includes(curUser.id);
     const nextLikes = freshTarget.likes.filter((id) => id !== curUser.id);
@@ -2201,86 +1798,8 @@ function renderUserProfilePage() {
     if (!error) {
       freshTarget.likes = nextLikes;
       freshTarget.dislikes = nextDislikes;
-      markCooldownNow("dislike", freshTarget.id);
       renderAll();
     }
-  });
-
-  document.getElementById("toggleProfileCommentsBtn")?.addEventListener("click", () => {
-    touchCommentInteraction(3000);
-    profileCommentsCollapsed = !profileCommentsCollapsed;
-    const bodyEl = document.getElementById("profileCommentsBody");
-    const btnEl = document.getElementById("toggleProfileCommentsBtn");
-    if (bodyEl) bodyEl.style.display = profileCommentsCollapsed ? "none" : "block";
-    if (btnEl) btnEl.textContent = profileCommentsCollapsed ? "Развернуть" : "Свернуть";
-  });
-
-  document.getElementById("profileCommentForm")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    touchCommentInteraction(6000);
-    if (!supabaseClient) return;
-    const curUser = getCurrentUser();
-    if (!curUser) return openAuthModal(false);
-
-    const input = document.getElementById("profileCommentInput");
-    const anonCheckbox = document.getElementById("profileCommentAnon");
-    const text = (input?.value || "").trim();
-    if (!text) return;
-
-    const isAnon = Boolean(anonCheckbox?.checked);
-    const freshTarget = state.users.find((u) => u.id === targetUser.id);
-    if (!freshTarget) return;
-
-    const newComment = {
-      id: "pc_" + Date.now(),
-      userId: curUser.id,
-      isAnonymous: isAnon,
-      authorNick: isAnon ? "Anonymous" : curUser.nick,
-      authorAvatar: isAnon ? "" : curUser.avatar,
-      createdAt: new Date().toISOString(),
-      text
-    };
-
-    const nextComments = [
-      ...(Array.isArray(freshTarget.profileComments) ? freshTarget.profileComments : []),
-      newComment
-    ];
-
-    freshTarget.profileComments = nextComments;
-    if (input) {
-      input.value = "";
-      input.focus({ preventScroll: true });
-    }
-    if (anonCheckbox) anonCheckbox.checked = false;
-
-    const commentsListEl = document.getElementById("profileCommentsList");
-    const emptyHint = document.getElementById("emptyProfileCommentsHint");
-    if (emptyHint) emptyHint.remove();
-    if (commentsListEl) {
-      const commentEl = buildProfileCommentElement(newComment, curUser, curUser.id === freshTarget.id);
-      const delBtn = commentEl.querySelector(".delete-profile-comment-btn");
-      if (delBtn) attachDeleteProfileCommentListener(delBtn, freshTarget);
-      commentsListEl.appendChild(commentEl);
-      commentsListEl.scrollTop = commentsListEl.scrollHeight;
-    }
-    const titleEl = document.getElementById("profileCommentsTitle");
-    if (titleEl) titleEl.textContent = `Комментарии профиля (${nextComments.length})`;
-
-    const { error } = await supabaseClient
-      .from("profiles")
-      .update({ profile_comments: nextComments })
-      .eq("id", freshTarget.id);
-
-    if (error) {
-      alert(
-        "Ошибка отправки комментария на профиль (проверь наличие колонки profile_comments типа jsonb в таблице profiles): " +
-          error.message
-      );
-    }
-  });
-
-  list.querySelectorAll(".delete-profile-comment-btn").forEach((btn) => {
-    attachDeleteProfileCommentListener(btn, targetUser);
   });
 }
 
@@ -2393,7 +1912,6 @@ function renderSinglePastePage() {
 
   document.getElementById("singleCommentForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    touchCommentInteraction(6000);
     if (!supabaseClient) return;
     const curUser = getCurrentUser();
     if (!curUser) return openAuthModal(false);
@@ -2473,7 +1991,7 @@ function renderAll() {
   } else if (openedUserId) {
     renderUserProfilePage();
   } else {
-    document.title = "TROLLBIN";
+    document.title = "TROLLBIN // Minimal Red";
     renderPastes();
   }
 }
@@ -2506,17 +2024,7 @@ document.getElementById("pastesContainer").addEventListener("click", (e) => {
   }
 });
 
-window.addEventListener("resize", () => {
-  syncFooterVisibility();
-  if (isCommentBusy()) {
-    return;
-  }
-  const widthChanged = Math.abs(window.innerWidth - lastWindowWidth) > 20;
-  lastWindowWidth = window.innerWidth;
-  if (widthChanged && openedUserId && !openedPasteId) {
-    renderUserProfilePage();
-  }
-});
+window.addEventListener("resize", syncFooterVisibility);
 
 window.addEventListener("popstate", () => {
   const params = new URLSearchParams(window.location.search);
