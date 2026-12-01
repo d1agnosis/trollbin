@@ -21,6 +21,7 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow-x: hidden;
 }
 
 /* Верхняя панель */
@@ -157,9 +158,9 @@ aside.drawer.open {
 main {
   flex: 1;
   width: 100%;
-  max-width: 820px;
+  max-width: 1100px;
   margin: 24px auto;
-  padding: 0 16px 60px;
+  padding: 0 16px 95px;
 }
 
 .section {
@@ -933,9 +934,12 @@ textarea {
 .tg-chat-shell {
   display: flex;
   flex-direction: column;
-  height: 76vh;
-  min-height: 520px;
-  max-height: 820px;
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  height: 78vh;
+  min-height: 540px;
+  max-height: 840px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 6px;
