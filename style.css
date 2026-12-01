@@ -431,6 +431,36 @@ main {
   background: var(--red);
 }
 
+.anon-toggle-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: auto;
+  cursor: pointer;
+}
+
+.anon-checkbox {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  max-width: 16px;
+  margin: 0;
+  padding: 0;
+  flex: 0 0 16px;
+  accent-color: #ff3333;
+  cursor: pointer;
+}
+
+.anon-toggle-text {
+  display: inline;
+  width: auto;
+  margin: 0;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+}
+
 /* Красный ASCII-троллфейс без окна/рамки */
 .ascii-troll {
   color: var(--red);
