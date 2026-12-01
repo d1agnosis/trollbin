@@ -3,6 +3,8 @@ const SUPABASE_ANON_KEY = "sb_publishable_-Ozh_iqj07nBAoBYJoaeuA_PoRevKB4";
 const SESSION_USER_KEY = "trollbin_session_user_v1";
 const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
+const PROFILE_COOLDOWN_KEY = "trollbin_profile_cooldown_v1";
+const COOLDOWN_24H_MS = 24 * 60 * 60 * 1000;
 
 // Ник или ID владельца, которому доступно добавление и редактирование Fame List
 const OWNER_NICK = "d1agnoz";
@@ -21,7 +23,7 @@ const DEFAULT_FAME_PERSONS = [
     id: "fame_d1agnoz",
     nick: "d1agnoz",
     badge: "FOUNDER // LEGEND",
-    avatar: "remake_ruler__head__by_mrzenithlord_dfujayp-fullview.png",
+    avatar: "trollface-circle.png",
     shortDesc: "Создатель архива TROLLBIN и главный архитектор движухи.",
     fullDesc:
       "d1agnoz — основатель проекта TROLLBIN.\n\nИзвестен в узких кругах Telegram и Discord как создатель минималистичных архивов и один из ключевых персонажей комьюнити.\n\nСтатус: Активен.",
@@ -94,6 +96,7 @@ let state = {
 };
 
 let commentsCollapsed = false;
+let profileCommentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let draftFameAvatarUrl = "";
 let realtimeChannel = null;
@@ -126,6 +129,55 @@ function saveSessionUserId(userId) {
   }
 }
 
+function loadCooldownMap() {
+  try {
+    const raw = localStorage.getItem(PROFILE_COOLDOWN_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveCooldownMap(map) {
+  try {
+    localStorage.setItem(PROFILE_COOLDOWN_KEY, JSON.stringify(map));
+  } catch {
+    // Игнорируем ошибки хранилища
+  }
+}
+
+function getActorKey() {
+  const user = getCurrentUser();
+  return user ? `user_${user.id}` : "guest";
+}
+
+function getCooldownRemainingMs(actionType, targetId) {
+  const map = loadCooldownMap();
+  const key = `${getActorKey()}__${actionType}__${targetId}`;
+  const lastTs = Number(map[key] || 0);
+  if (!lastTs) return 0;
+  const diff = Date.now() - lastTs;
+  return diff >= COOLDOWN_24H_MS ? 0 : COOLDOWN_24H_MS - diff;
+}
+
+function markCooldownNow(actionType, targetId) {
+  const map = loadCooldownMap();
+  const key = `${getActorKey()}__${actionType}__${targetId}`;
+  map[key] = Date.now();
+  saveCooldownMap(map);
+}
+
+function formatCooldownDuration(ms) {
+  const totalMinutes = Math.max(1, Math.ceil(ms / 60000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0) {
+    return `${hours} ч ${minutes} мин`;
+  }
+  return `${minutes} мин`;
+}
+
 function isOwnerUser() {
   const user = getCurrentUser();
   if (!user) return false;
@@ -141,6 +193,10 @@ function sanitizeHexColor(color) {
 
 function isAnonymousPaste(paste) {
   return Boolean(paste && (paste.isAnonymous || paste.authorNick === "Anonymous"));
+}
+
+function isAnonymousComment(comment) {
+  return Boolean(comment && (comment.isAnonymous || comment.authorNick === "Anonymous"));
 }
 
 function anonymousAuthorHtml(avatarClass = "avatar-sm") {
@@ -179,7 +235,8 @@ function normalizeUserRow(row) {
     banner: row.banner || BANNER_PRESETS[0].css,
     views: typeof row.views === "number" && row.views >= 0 ? row.views : 0,
     likes: Array.isArray(row.likes) ? row.likes : [],
-    dislikes: Array.isArray(row.dislikes) ? row.dislikes : []
+    dislikes: Array.isArray(row.dislikes) ? row.dislikes : [],
+    profileComments: Array.isArray(row.profile_comments) ? row.profile_comments : []
   };
 }
 
@@ -316,7 +373,8 @@ function getUserById(userId, fallbackNick = "Unknown", fallbackAvatar = "") {
     banner: BANNER_PRESETS[0].css,
     views: 0,
     likes: [],
-    dislikes: []
+    dislikes: [],
+    profileComments: []
   };
 }
 
@@ -1105,11 +1163,19 @@ async function registerPasteView(pasteId) {
 }
 
 async function registerProfileView(userId) {
-  if (!supabaseClient) return;
+  if (!supabaseClient || !userId) return;
+  const currentUser = getCurrentUser();
+  if (currentUser && currentUser.id === userId) return;
+
+  if (getCooldownRemainingMs("view", userId) > 0) return;
+
   try {
     const raw = sessionStorage.getItem(VIEWED_PROFILES_KEY);
     const viewed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(viewed) || viewed.includes(userId)) return;
+    if (Array.isArray(viewed) && viewed.includes(userId)) {
+      markCooldownNow("view", userId);
+      return;
+    }
 
     const targetUser = state.users.find((u) => u.id === userId);
     if (!targetUser) return;
@@ -1118,8 +1184,11 @@ async function registerProfileView(userId) {
     const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
     if (!error) {
       targetUser.views = nextViews;
-      viewed.push(userId);
-      sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
+      markCooldownNow("view", userId);
+      if (Array.isArray(viewed)) {
+        viewed.push(userId);
+        sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
+      }
     }
   } catch {
     // Игнорируем ошибки хранилища сессии
@@ -1703,6 +1772,41 @@ function renderUserProfilePage() {
   const userDislikedProfile = Boolean(currentUser && targetUser.dislikes.includes(currentUser.id));
   const isOwnProfile = Boolean(currentUser && currentUser.id === targetUser.id);
 
+  const likeCooldownRem = getCooldownRemainingMs("like", targetUser.id);
+  const dislikeCooldownRem = getCooldownRemainingMs("dislike", targetUser.id);
+  const cooldownHintText =
+    likeCooldownRem > 0 || dislikeCooldownRem > 0
+      ? `Кулдаун 24ч активен: лайк через ${likeCooldownRem > 0 ? formatCooldownDuration(likeCooldownRem) : "готов"}, дизлайк через ${dislikeCooldownRem > 0 ? formatCooldownDuration(dislikeCooldownRem) : "готов"}`
+      : "Лайк, дизлайк и просмотр засчитываются раз в 24 часа";
+
+  const profileComments = Array.isArray(targetUser.profileComments) ? targetUser.profileComments : [];
+  const profileCommentsHtml =
+    profileComments
+      .map((c) => {
+        const isAnon = isAnonymousComment(c);
+        const canDeleteProfileComment = Boolean(
+          currentUser && ((c.userId && currentUser.id === c.userId) || isOwnProfile)
+        );
+        const commentAuthor = getUserById(c.userId, c.authorNick, c.authorAvatar);
+        const authorDisplay = isAnon
+          ? anonymousAuthorHtml("avatar-sm")
+          : userLinkHtml(commentAuthor.id, commentAuthor.nick, commentAuthor.avatar, "avatar-sm");
+
+        return `
+          <div class="comment" data-profile-comment-id="${escapeHtml(c.id)}">
+            <div class="row-between" style="margin-bottom: 4px;">
+              <div class="comment-head" style="margin-bottom: 0;">
+                ${authorDisplay}
+                <span class="hint">• ${escapeHtml(formatDate(c.createdAt))}</span>
+              </div>
+              ${canDeleteProfileComment ? `<button type="button" class="delete-profile-comment-btn" data-profile-comment-id="${escapeHtml(c.id)}">Удалить</button>` : ""}
+            </div>
+            <div>${escapeHtml(c.text)}</div>
+          </div>
+        `;
+      })
+      .join("") || `<div class="hint" style="margin-bottom: 10px;">Комментариев на профиле пока нет.</div>`;
+
   const userPastesHtml = userPastes.map((p) => {
     const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
     return `
@@ -1716,37 +1820,70 @@ function renderUserProfilePage() {
     `;
   }).join("") || `<div class="card hint">Пользователь ещё не опубликовал ни одной пасты.</div>`;
 
+  const isNarrow = window.innerWidth <= 1120;
+
   list.innerHTML = `
-    <div class="single-topbar">
-      <a href="index.html"><button type="button">← На главную</button></a>
-      ${isOwnProfile ? `<button type="button" id="editOwnProfileBtn">Настройки профиля</button>` : ""}
-    </div>
-
-    <article class="card profile-card">
-      <div class="profile-banner" ${bannerStyleAttr(targetUser.banner)}></div>
-      <div class="profile-body">
-        <div class="profile-header-row">
-          <div class="profile-identity">
-            ${avatarHtml(targetUser.avatar, targetUser.nick, "avatar-lg")}
-            <div>
-              <h2 class="profile-nick">${escapeHtml(targetUser.nick)}</h2>
-              <div class="profile-id">ID аккаунта: ${escapeHtml(targetUser.id)}</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="reactions-bar profile-reactions-bar">
-          <div class="reaction-group">
-            <button type="button" id="likeProfileBtn" class="reaction-btn ${userLikedProfile ? "active" : ""}">${ICON_LIKE_SVG}<span>${profileLikes}</span></button>
-            <button type="button" id="dislikeProfileBtn" class="reaction-btn ${userDislikedProfile ? "active" : ""}">${ICON_DISLIKE_SVG}<span>${profileDislikes}</span></button>
-          </div>
-          <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${profileViews}</span></span>
-        </div>
+    <div style="${isNarrow ? "" : "width: min(1180px, calc(100vw - 40px)); margin-left: 50%; transform: translateX(-50%);"}">
+      <div class="single-topbar">
+        <a href="index.html"><button type="button">← На главную</button></a>
+        ${isOwnProfile ? `<button type="button" id="editOwnProfileBtn">Настройки профиля</button>` : ""}
       </div>
-    </article>
 
-    <h3 style="margin: 20px 0 12px;">Пасты пользователя (${userPastes.length})</h3>
-    ${userPastesHtml}
+      <div class="profile-layout-grid" style="display: grid; grid-template-columns: ${isNarrow ? "1fr" : "minmax(0, 1fr) 330px"}; gap: 20px; align-items: start;">
+        <div class="profile-main-col" style="min-width: 0;">
+          <article class="card profile-card" style="margin-bottom: 0;">
+            <div class="profile-banner" ${bannerStyleAttr(targetUser.banner)}></div>
+            <div class="profile-body">
+              <div class="profile-header-row">
+                <div class="profile-identity">
+                  ${avatarHtml(targetUser.avatar, targetUser.nick, "avatar-lg")}
+                  <div>
+                    <h2 class="profile-nick">${escapeHtml(targetUser.nick)}</h2>
+                    <div class="profile-id">ID аккаунта: ${escapeHtml(targetUser.id)}</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="reactions-bar profile-reactions-bar">
+                <div class="reaction-group">
+                  <button type="button" id="likeProfileBtn" class="reaction-btn ${userLikedProfile ? "active" : ""}">${ICON_LIKE_SVG}<span>${profileLikes}</span></button>
+                  <button type="button" id="dislikeProfileBtn" class="reaction-btn ${userDislikedProfile ? "active" : ""}">${ICON_DISLIKE_SVG}<span>${profileDislikes}</span></button>
+                </div>
+                <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${profileViews}</span></span>
+              </div>
+              <div class="hint" id="profileCooldownStatus" style="margin-top: 8px;">${escapeHtml(cooldownHintText)}</div>
+            </div>
+          </article>
+
+          <h3 style="margin: 20px 0 12px;">Пасты пользователя (${userPastes.length})</h3>
+          ${userPastesHtml}
+        </div>
+
+        <aside class="card profile-comments-sidebar" style="margin: 0; position: ${isNarrow ? "static" : "sticky"}; top: 16px;">
+          <div class="comments-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;">
+            <span class="hint comments-title" style="margin: 0;">Комментарии профиля (${profileComments.length})</span>
+            <button type="button" id="toggleProfileCommentsBtn" style="margin-left: auto; flex-shrink: 0;">${profileCommentsCollapsed ? "Развернуть" : "Свернуть"}</button>
+          </div>
+
+          <div id="profileCommentsBody" style="display: ${profileCommentsCollapsed ? "none" : "block"};">
+            <div id="profileCommentsList" style="max-height: 380px; overflow-y: auto; margin-bottom: 10px; padding-right: 4px;">
+              ${profileCommentsHtml}
+            </div>
+
+            <form id="profileCommentForm" class="comment-form" style="flex-direction: column; align-items: stretch; gap: 8px;">
+              <input id="profileCommentInput" type="text" maxlength="400" required placeholder="${currentUser ? "Оставить комментарий..." : "Войдите, чтобы писать"}" ${currentUser ? "" : "disabled"} />
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                <label style="display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font-size: 13px;">
+                  <input id="profileCommentAnon" type="checkbox" ${currentUser ? "" : "disabled"} />
+                  <span>Анонимно</span>
+                </label>
+                <button type="submit" ${currentUser ? "" : "disabled"}>Отправить</button>
+              </div>
+            </form>
+          </div>
+        </aside>
+      </div>
+    </div>
   `;
 
   const editBtn = document.getElementById("editOwnProfileBtn");
@@ -1761,6 +1898,12 @@ function renderUserProfilePage() {
     const freshTarget = state.users.find((u) => u.id === targetUser.id);
     if (!freshTarget) return;
 
+    const rem = getCooldownRemainingMs("like", freshTarget.id);
+    if (rem > 0) {
+      alert(`Повторно поставить лайк этому профилю можно через ${formatCooldownDuration(rem)} (раз в 24 часа).`);
+      return;
+    }
+
     const hadLike = freshTarget.likes.includes(curUser.id);
     const nextLikes = freshTarget.likes.filter((id) => id !== curUser.id);
     const nextDislikes = freshTarget.dislikes.filter((id) => id !== curUser.id);
@@ -1774,6 +1917,7 @@ function renderUserProfilePage() {
     if (!error) {
       freshTarget.likes = nextLikes;
       freshTarget.dislikes = nextDislikes;
+      markCooldownNow("like", freshTarget.id);
       renderAll();
     }
   });
@@ -1784,6 +1928,12 @@ function renderUserProfilePage() {
     if (!curUser) return openAuthModal(false);
     const freshTarget = state.users.find((u) => u.id === targetUser.id);
     if (!freshTarget) return;
+
+    const rem = getCooldownRemainingMs("dislike", freshTarget.id);
+    if (rem > 0) {
+      alert(`Повторно поставить дизлайк этому профилю можно через ${formatCooldownDuration(rem)} (раз в 24 часа).`);
+      return;
+    }
 
     const hadDislike = freshTarget.dislikes.includes(curUser.id);
     const nextLikes = freshTarget.likes.filter((id) => id !== curUser.id);
@@ -1798,8 +1948,93 @@ function renderUserProfilePage() {
     if (!error) {
       freshTarget.likes = nextLikes;
       freshTarget.dislikes = nextDislikes;
+      markCooldownNow("dislike", freshTarget.id);
       renderAll();
     }
+  });
+
+  document.getElementById("toggleProfileCommentsBtn")?.addEventListener("click", () => {
+    profileCommentsCollapsed = !profileCommentsCollapsed;
+    renderAll();
+  });
+
+  document.getElementById("profileCommentForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!supabaseClient) return;
+    const curUser = getCurrentUser();
+    if (!curUser) return openAuthModal(false);
+
+    const input = document.getElementById("profileCommentInput");
+    const anonCheckbox = document.getElementById("profileCommentAnon");
+    const text = (input?.value || "").trim();
+    if (!text) return;
+
+    const isAnon = Boolean(anonCheckbox?.checked);
+    const freshTarget = state.users.find((u) => u.id === targetUser.id);
+    if (!freshTarget) return;
+
+    const nextComments = [
+      ...(Array.isArray(freshTarget.profileComments) ? freshTarget.profileComments : []),
+      {
+        id: "pc_" + Date.now(),
+        userId: curUser.id,
+        isAnonymous: isAnon,
+        authorNick: isAnon ? "Anonymous" : curUser.nick,
+        authorAvatar: isAnon ? "" : curUser.avatar,
+        createdAt: new Date().toISOString(),
+        text
+      }
+    ];
+
+    const { error } = await supabaseClient
+      .from("profiles")
+      .update({ profile_comments: nextComments })
+      .eq("id", freshTarget.id);
+
+    if (error) {
+      alert(
+        "Ошибка отправки комментария на профиль (проверь наличие колонки profile_comments типа jsonb в таблице profiles): " +
+          error.message
+      );
+      return;
+    }
+
+    freshTarget.profileComments = nextComments;
+    if (input) input.value = "";
+    if (anonCheckbox) anonCheckbox.checked = false;
+    await refreshFromSupabase();
+    renderAll();
+  });
+
+  list.querySelectorAll(".delete-profile-comment-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!supabaseClient) return;
+      const curUser = getCurrentUser();
+      if (!curUser) return;
+
+      const commentId = btn.dataset.profileCommentId;
+      const freshTarget = state.users.find((u) => u.id === targetUser.id);
+      if (!freshTarget) return;
+
+      const ownerOfProfile = curUser.id === freshTarget.id;
+      const nextComments = (freshTarget.profileComments || []).filter(
+        (c) => !(c.id === commentId && (ownerOfProfile || c.userId === curUser.id))
+      );
+
+      const { error } = await supabaseClient
+        .from("profiles")
+        .update({ profile_comments: nextComments })
+        .eq("id", freshTarget.id);
+
+      if (error) {
+        alert("Ошибка удаления комментария: " + error.message);
+        return;
+      }
+
+      freshTarget.profileComments = nextComments;
+      await refreshFromSupabase();
+      renderAll();
+    });
   });
 }
 
@@ -2024,7 +2259,12 @@ document.getElementById("pastesContainer").addEventListener("click", (e) => {
   }
 });
 
-window.addEventListener("resize", syncFooterVisibility);
+window.addEventListener("resize", () => {
+  syncFooterVisibility();
+  if (openedUserId && !openedPasteId) {
+    renderUserProfilePage();
+  }
+});
 
 window.addEventListener("popstate", () => {
   const params = new URLSearchParams(window.location.search);
