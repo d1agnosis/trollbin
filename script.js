@@ -139,12 +139,27 @@ function sanitizeHexColor(color) {
   return "#ff3333";
 }
 
+function isAnonymousPaste(paste) {
+  return Boolean(paste && (paste.isAnonymous || paste.authorNick === "Anonymous"));
+}
+
+function anonymousAuthorHtml(avatarClass = "avatar-sm") {
+  return `
+    <span style="display: inline-flex; align-items: center; gap: 7px; font-weight: bold;">
+      ${avatarHtml("", "?", avatarClass)}
+      <span style="color: #8a8a8a;">Anonymous</span>
+    </span>
+  `;
+}
+
 function normalizePasteRow(row) {
+  const isAnon = Boolean(row.is_anonymous) || row.author_nick === "Anonymous";
   return {
     id: row.id,
     userId: row.user_id,
-    authorNick: row.author_nick || "Unknown",
-    authorAvatar: row.author_avatar || "",
+    isAnonymous: isAnon,
+    authorNick: isAnon ? "Anonymous" : row.author_nick || "Unknown",
+    authorAvatar: isAnon ? "" : row.author_avatar || "",
     createdAt: row.created_at || new Date().toISOString(),
     title: row.title || "",
     img: row.img || "",
@@ -998,6 +1013,7 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
   const title = document.getElementById("pasteTitle").value.trim();
   const img = document.getElementById("pasteImg").value.trim();
   const content = document.getElementById("pasteContent").value.trim();
+  const isAnonymous = Boolean(document.getElementById("pasteAnonymous")?.checked);
 
   if (img && !isSafeUrl(img)) {
     alert("Ссылка на фото должна начинаться с http:// или https://");
@@ -1007,8 +1023,8 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
   const newPasteRow = {
     id: "p_" + Date.now(),
     user_id: user.id,
-    author_nick: user.nick,
-    author_avatar: user.avatar,
+    author_nick: isAnonymous ? "Anonymous" : user.nick,
+    author_avatar: isAnonymous ? "" : user.avatar,
     created_at: new Date().toISOString(),
     title,
     img,
@@ -1017,7 +1033,15 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
     comments: []
   };
 
-  const { error } = await supabaseClient.from("pastes").insert(newPasteRow);
+  let { error } = await supabaseClient
+    .from("pastes")
+    .insert({ ...newPasteRow, is_anonymous: isAnonymous });
+
+  if (error && /is_anonymous|column/i.test(error.message || "")) {
+    const fallback = await supabaseClient.from("pastes").insert(newPasteRow);
+    error = fallback.error;
+  }
+
   if (error) {
     alert("Ошибка публикации пасты: " + error.message);
     return;
@@ -1600,11 +1624,14 @@ function renderPastes() {
   }
 
   const filtered = state.pastes
-    .filter((p) =>
-      p.title.toLowerCase().includes(query) ||
-      p.content.toLowerCase().includes(query) ||
-      p.authorNick.toLowerCase().includes(query)
-    )
+    .filter((p) => {
+      const displayNick = isAnonymousPaste(p) ? "Anonymous" : p.authorNick;
+      return (
+        p.title.toLowerCase().includes(query) ||
+        p.content.toLowerCase().includes(query) ||
+        displayNick.toLowerCase().includes(query)
+      );
+    })
     .sort((a, b) => {
       const viewsDiff = (b.views || 0) - (a.views || 0);
       if (viewsDiff !== 0) return viewsDiff;
@@ -1615,14 +1642,18 @@ function renderPastes() {
 
   list.innerHTML = filtered.map((p) => {
     const canDelete = Boolean(user && user.id === p.userId);
+    const anon = isAnonymousPaste(p);
     const authorProfile = getUserById(p.userId, p.authorNick, p.authorAvatar);
+    const authorBlock = anon
+      ? anonymousAuthorHtml("avatar-sm")
+      : userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm");
     const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
 
     return `
       <article class="card paste-card" data-paste-id="${escapeHtml(p.id)}">
         <div class="card-top">
           <div class="card-author">
-            ${userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm")}
+            ${authorBlock}
             <span class="hint">• ${escapeHtml(formatDate(p.createdAt))}</span>
           </div>
           <div style="display: flex; align-items: center; gap: 10px;">
@@ -1663,7 +1694,7 @@ function renderUserProfilePage() {
 
   registerProfileView(targetUser.id);
   document.title = `${targetUser.nick} // Профиль TROLLBIN`;
-  const userPastes = state.pastes.filter((p) => p.userId === targetUser.id);
+  const userPastes = state.pastes.filter((p) => p.userId === targetUser.id && !isAnonymousPaste(p));
   const profileViews = typeof targetUser.views === "number" ? targetUser.views : 0;
   const profileLikes = Array.isArray(targetUser.likes) ? targetUser.likes.length : 0;
   const profileDislikes = Array.isArray(targetUser.dislikes) ? targetUser.dislikes.length : 0;
@@ -1801,7 +1832,11 @@ function renderSinglePastePage() {
   }
 
   registerPasteView(paste.id);
+  const anon = isAnonymousPaste(paste);
   const authorProfile = getUserById(paste.userId, paste.authorNick, paste.authorAvatar);
+  const authorBlock = anon
+    ? anonymousAuthorHtml("avatar-sm")
+    : userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm");
   document.title = `${paste.title} // TROLLBIN`;
   const canDeletePaste = Boolean(user && user.id === paste.userId);
 
@@ -1830,7 +1865,7 @@ function renderSinglePastePage() {
     <article class="card" data-paste-id="${escapeHtml(paste.id)}">
       <div class="card-top">
         <div class="card-author">
-          ${userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm")}
+          ${authorBlock}
           <span class="hint">• ${escapeHtml(formatDate(paste.createdAt))}</span>
         </div>
         ${canDeletePaste ? `<button type="button" id="deleteSinglePasteBtn">Удалить</button>` : ""}
