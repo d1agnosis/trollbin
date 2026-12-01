@@ -104,6 +104,8 @@ let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
 let mentionJumpIndex = -1;
 
+const pendingViewLocks = new Set();
+
 const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
 let openedUserId = urlParams.get("user");
@@ -292,11 +294,15 @@ function subscribeRealtime() {
     .channel("trollbin-live-sync")
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
-      renderAll();
+      if (!openedPasteId) {
+        await renderAll();
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async () => {
       await refreshFromSupabase();
-      renderAll();
+      if (!openedUserId) {
+        await renderAll();
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async () => {
       await refreshFromSupabase();
@@ -416,7 +422,7 @@ function userLinkHtml(userId, nick, avatarSrc, avatarClass = "avatar-sm") {
   `;
 }
 
-function openUserProfile(userId) {
+async function openUserProfile(userId) {
   if (!userId) return;
   openedPasteId = null;
   openedUserId = userId;
@@ -428,7 +434,7 @@ function openUserProfile(userId) {
   }
   document.querySelectorAll(".section").forEach((s) => s.classList.remove("active"));
   document.getElementById("sec-home").classList.add("active");
-  renderAll();
+  await renderAll();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -815,7 +821,7 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
     e.target.reset();
     authModal.classList.remove("open");
     await refreshFromSupabase();
-    renderAll();
+    await renderAll();
   } else {
     const { data: userRow, error: loginErr } = await supabaseClient
       .from("profiles")
@@ -838,7 +844,7 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
     e.target.reset();
     authModal.classList.remove("open");
     await refreshFromSupabase();
-    renderAll();
+    await renderAll();
   }
 });
 
@@ -1022,14 +1028,14 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
 
   profileModal.classList.remove("open");
   await refreshFromSupabase();
-  renderAll();
+  await renderAll();
 });
 
-document.getElementById("logoutBtn").addEventListener("click", () => {
+document.getElementById("logoutBtn").addEventListener("click", async () => {
   state.currentUserId = null;
   saveSessionUserId(null);
   profileModal.classList.remove("open");
-  renderAll();
+  await renderAll();
 });
 
 // Добавление и удаление паст
@@ -1082,7 +1088,7 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
   e.target.reset();
   document.querySelector('.nav-btn[data-section="home"]').click();
   await refreshFromSupabase();
-  renderAll();
+  await renderAll();
 });
 
 async function deletePasteById(pasteId, redirectHome = false) {
@@ -1111,7 +1117,7 @@ async function deletePasteById(pasteId, redirectHome = false) {
   }
 
   await refreshFromSupabase();
-  renderAll();
+  await renderAll();
 }
 
 // ===== УЧЁТ ПРОСМОТРОВ С КУЛДАУНОМ 24 ЧАСА =====
@@ -1123,7 +1129,6 @@ function getViewerIdentityKey() {
 
 function readViewTimestampsMap(storageKey) {
   try {
-    // Миграция старого формата массива (если был сохранён ранее)
     try {
       sessionStorage.removeItem(storageKey);
     } catch {
@@ -1150,41 +1155,52 @@ function writeViewTimestampsMap(storageKey, map) {
   }
 }
 
-function canCountViewWith24hCooldown(storageKey, viewerKey, targetId) {
-  if (!targetId) return false;
+function getViewCooldownState(storageKey, viewerKey, targetId, now = Date.now()) {
+  if (!targetId) return { allowed: false, entryKey: "", now };
   const map = readViewTimestampsMap(storageKey);
   const entryKey = `${viewerKey}::${targetId}`;
   const lastViewedAt = Number(map[entryKey] || 0);
-  const now = Date.now();
 
   if (lastViewedAt > 0 && now - lastViewedAt < VIEW_COOLDOWN_MS) {
-    return false;
+    return { allowed: false, entryKey, now };
   }
 
-  map[entryKey] = now;
+  return { allowed: true, entryKey, now };
+}
+
+function commitViewCooldownTimestamp(storageKey, entryKey, timestamp) {
+  const map = readViewTimestampsMap(storageKey);
+  map[entryKey] = timestamp;
   writeViewTimestampsMap(storageKey, map);
-  return true;
 }
 
 async function registerPasteView(pasteId) {
-  if (!supabaseClient) return;
+  if (!supabaseClient || !pasteId) return;
   const paste = state.pastes.find((p) => p.id === pasteId);
   if (!paste) return;
 
   const viewerKey = getViewerIdentityKey();
-  if (!canCountViewWith24hCooldown(VIEWED_PASTES_KEY, viewerKey, pasteId)) {
-    return;
-  }
+  const check = getViewCooldownState(VIEWED_PASTES_KEY, viewerKey, pasteId);
+  if (!check.allowed) return;
 
-  const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
-  const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
-  if (!error) {
-    paste.views = nextViews;
+  const lockKey = `paste:${check.entryKey}`;
+  if (pendingViewLocks.has(lockKey)) return;
+  pendingViewLocks.add(lockKey);
+
+  try {
+    const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
+    const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
+    if (!error) {
+      paste.views = nextViews;
+      commitViewCooldownTimestamp(VIEWED_PASTES_KEY, check.entryKey, check.now);
+    }
+  } finally {
+    pendingViewLocks.delete(lockKey);
   }
 }
 
 async function registerProfileView(userId) {
-  if (!supabaseClient) return;
+  if (!supabaseClient || !userId) return;
   const targetUser = state.users.find((u) => u.id === userId);
   if (!targetUser) return;
 
@@ -1194,14 +1210,22 @@ async function registerProfileView(userId) {
   }
 
   const viewerKey = getViewerIdentityKey();
-  if (!canCountViewWith24hCooldown(VIEWED_PROFILES_KEY, viewerKey, userId)) {
-    return;
-  }
+  const check = getViewCooldownState(VIEWED_PROFILES_KEY, viewerKey, userId);
+  if (!check.allowed) return;
 
-  const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
-  const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
-  if (!error) {
-    targetUser.views = nextViews;
+  const lockKey = `profile:${check.entryKey}`;
+  if (pendingViewLocks.has(lockKey)) return;
+  pendingViewLocks.add(lockKey);
+
+  try {
+    const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
+    const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
+    if (!error) {
+      targetUser.views = nextViews;
+      commitViewCooldownTimestamp(VIEWED_PROFILES_KEY, check.entryKey, check.now);
+    }
+  } finally {
+    pendingViewLocks.delete(lockKey);
   }
 }
 
@@ -1259,10 +1283,10 @@ function renderUsersSearch() {
 
 document.getElementById("userSearchInput")?.addEventListener("input", renderUsersSearch);
 
-document.getElementById("usersContainer")?.addEventListener("click", (e) => {
+document.getElementById("usersContainer")?.addEventListener("click", async (e) => {
   const trigger = e.target.closest("[data-open-user]");
   if (trigger) {
-    openUserProfile(trigger.dataset.openUser);
+    await openUserProfile(trigger.dataset.openUser);
   }
 });
 
@@ -1578,7 +1602,7 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
   const userLink = e.target.closest(".user-trigger");
   if (userLink) {
     e.preventDefault();
-    openUserProfile(userLink.dataset.userId);
+    await openUserProfile(userLink.dataset.userId);
     return;
   }
 
@@ -1598,7 +1622,7 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     const nick = mentionTag.dataset.mentionNick.toLowerCase();
     const foundUser = state.users.find((u) => u.nick.toLowerCase() === nick);
     if (foundUser) {
-      openUserProfile(foundUser.id);
+      await openUserProfile(foundUser.id);
     }
     return;
   }
@@ -1902,7 +1926,7 @@ async function renderUserProfilePage() {
     if (!error) {
       freshTarget.likes = nextLikes;
       freshTarget.dislikes = nextDislikes;
-      renderAll();
+      await renderAll();
     }
   });
 
@@ -1926,13 +1950,13 @@ async function renderUserProfilePage() {
     if (!error) {
       freshTarget.likes = nextLikes;
       freshTarget.dislikes = nextDislikes;
-      renderAll();
+      await renderAll();
     }
   });
 
-  document.getElementById("toggleProfileCommentsBtn").addEventListener("click", () => {
+  document.getElementById("toggleProfileCommentsBtn").addEventListener("click", async () => {
     profileCommentsCollapsed = !profileCommentsCollapsed;
-    renderAll();
+    await renderAll();
   });
 
   document.getElementById("profileCommentForm").addEventListener("submit", async (e) => {
@@ -1974,7 +1998,7 @@ async function renderUserProfilePage() {
 
     input.value = "";
     await refreshFromSupabase();
-    renderAll();
+    await renderAll();
   });
 
   list.querySelectorAll(".delete-profile-comment-btn").forEach((btn) => {
@@ -2002,7 +2026,7 @@ async function renderUserProfilePage() {
       }
 
       await refreshFromSupabase();
-      renderAll();
+      await renderAll();
     });
   });
 }
@@ -2109,9 +2133,9 @@ async function renderSinglePastePage() {
     deleteSingleBtn.addEventListener("click", () => deletePasteById(paste.id, true));
   }
 
-  document.getElementById("toggleCommentsBtn").addEventListener("click", () => {
+  document.getElementById("toggleCommentsBtn").addEventListener("click", async () => {
     commentsCollapsed = !commentsCollapsed;
-    renderAll();
+    await renderAll();
   });
 
   document.getElementById("singleCommentForm").addEventListener("submit", async (e) => {
@@ -2151,7 +2175,7 @@ async function renderSinglePastePage() {
 
     input.value = "";
     await refreshFromSupabase();
-    renderAll();
+    await renderAll();
   });
 
   list.querySelectorAll(".delete-comment-btn").forEach((btn) => {
@@ -2179,21 +2203,21 @@ async function renderSinglePastePage() {
       }
 
       await refreshFromSupabase();
-      renderAll();
+      await renderAll();
     });
   });
 }
 
-function renderAll() {
+async function renderAll() {
   renderHeader();
   renderChat(false);
   renderUsersSearch();
   renderFameList();
   syncFooterVisibility();
   if (openedPasteId) {
-    renderSinglePastePage();
+    await renderSinglePastePage();
   } else if (openedUserId) {
-    renderUserProfilePage();
+    await renderUserProfilePage();
   } else {
     document.title = "TROLLBIN // Minimal Red";
     renderPastes();
@@ -2206,11 +2230,11 @@ document.getElementById("searchInput").addEventListener("input", () => {
   }
 });
 
-document.getElementById("pastesContainer").addEventListener("click", (e) => {
+document.getElementById("pastesContainer").addEventListener("click", async (e) => {
   const deleteBtn = e.target.closest(".delete-paste-btn");
   if (deleteBtn) {
     e.stopPropagation();
-    deletePasteById(deleteBtn.dataset.deletePasteId, false);
+    await deletePasteById(deleteBtn.dataset.deletePasteId, false);
     return;
   }
 
@@ -2218,7 +2242,7 @@ document.getElementById("pastesContainer").addEventListener("click", (e) => {
   if (userLink) {
     e.preventDefault();
     e.stopPropagation();
-    openUserProfile(userLink.dataset.userId);
+    await openUserProfile(userLink.dataset.userId);
     return;
   }
 
@@ -2230,11 +2254,11 @@ document.getElementById("pastesContainer").addEventListener("click", (e) => {
 
 window.addEventListener("resize", syncFooterVisibility);
 
-window.addEventListener("popstate", () => {
+window.addEventListener("popstate", async () => {
   const params = new URLSearchParams(window.location.search);
   openedPasteId = params.get("paste");
   openedUserId = params.get("user");
-  renderAll();
+  await renderAll();
 });
 
 async function initApp() {
@@ -2242,13 +2266,13 @@ async function initApp() {
   if (!supabaseClient) {
     console.error("Supabase SDK не загрузился.");
     state.loaded = true;
-    renderAll();
+    await renderAll();
     return;
   }
 
-  renderAll();
+  await renderAll();
   await refreshFromSupabase();
-  renderAll();
+  await renderAll();
   subscribeRealtime();
 }
 
