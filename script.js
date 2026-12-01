@@ -94,6 +94,7 @@ let state = {
 };
 
 let commentsCollapsed = false;
+let profileCommentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let draftFameAvatarUrl = "";
 let realtimeChannel = null;
@@ -143,6 +144,10 @@ function isAnonymousPaste(paste) {
   return Boolean(paste && (paste.isAnonymous || paste.authorNick === "Anonymous"));
 }
 
+function isAnonymousComment(comment) {
+  return Boolean(comment && (comment.isAnonymous || comment.authorNick === "Anonymous"));
+}
+
 function anonymousAuthorHtml(avatarClass = "avatar-sm") {
   return `
     <span style="display: inline-flex; align-items: center; gap: 7px; font-weight: bold;">
@@ -179,7 +184,12 @@ function normalizeUserRow(row) {
     banner: row.banner || BANNER_PRESETS[0].css,
     views: typeof row.views === "number" && row.views >= 0 ? row.views : 0,
     likes: Array.isArray(row.likes) ? row.likes : [],
-    dislikes: Array.isArray(row.dislikes) ? row.dislikes : []
+    dislikes: Array.isArray(row.dislikes) ? row.dislikes : [],
+    profileComments: Array.isArray(row.profile_comments)
+      ? row.profile_comments
+      : Array.isArray(row.comments)
+        ? row.comments
+        : []
   };
 }
 
@@ -316,7 +326,8 @@ function getUserById(userId, fallbackNick = "Unknown", fallbackAvatar = "") {
     banner: BANNER_PRESETS[0].css,
     views: 0,
     likes: [],
-    dislikes: []
+    dislikes: [],
+    profileComments: []
   };
 }
 
@@ -788,7 +799,8 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
       banner: BANNER_PRESETS[0].css,
       views: 0,
       likes: [],
-      dislikes: []
+      dislikes: [],
+      profile_comments: []
     };
 
     const { error: insertErr } = await supabaseClient.from("profiles").insert(newRow);
@@ -980,11 +992,30 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
     .eq("user_id", user.id);
 
   for (const p of state.pastes) {
-    if (Array.isArray(p.comments) && p.comments.some((c) => c.userId === user.id)) {
+    if (Array.isArray(p.comments) && p.comments.some((c) => c.userId === user.id && !isAnonymousComment(c))) {
       const updatedComments = p.comments.map((c) =>
-        c.userId === user.id ? { ...c, authorNick: nextNick, authorAvatar: nextAvatar } : c
+        c.userId === user.id && !isAnonymousComment(c)
+          ? { ...c, authorNick: nextNick, authorAvatar: nextAvatar }
+          : c
       );
       await supabaseClient.from("pastes").update({ comments: updatedComments }).eq("id", p.id);
+    }
+  }
+
+  for (const u of state.users) {
+    if (
+      Array.isArray(u.profileComments) &&
+      u.profileComments.some((c) => c.userId === user.id && !isAnonymousComment(c))
+    ) {
+      const updatedProfileComments = u.profileComments.map((c) =>
+        c.userId === user.id && !isAnonymousComment(c)
+          ? { ...c, authorNick: nextNick, authorAvatar: nextAvatar }
+          : c
+      );
+      await supabaseClient
+        .from("profiles")
+        .update({ profile_comments: updatedProfileComments })
+        .eq("id", u.id);
     }
   }
 
@@ -1698,10 +1729,33 @@ function renderUserProfilePage() {
   const profileViews = typeof targetUser.views === "number" ? targetUser.views : 0;
   const profileLikes = Array.isArray(targetUser.likes) ? targetUser.likes.length : 0;
   const profileDislikes = Array.isArray(targetUser.dislikes) ? targetUser.dislikes.length : 0;
+  const profileComments = Array.isArray(targetUser.profileComments) ? targetUser.profileComments : [];
 
   const userLikedProfile = Boolean(currentUser && targetUser.likes.includes(currentUser.id));
   const userDislikedProfile = Boolean(currentUser && targetUser.dislikes.includes(currentUser.id));
   const isOwnProfile = Boolean(currentUser && currentUser.id === targetUser.id);
+
+  const profileCommentsHtml = profileComments.map((c) => {
+    const canDeleteComment = Boolean(currentUser && c.userId && currentUser.id === c.userId);
+    const anonComment = isAnonymousComment(c);
+    const commentAuthor = getUserById(c.userId, c.authorNick, c.authorAvatar);
+    const commentAuthorHtml = anonComment
+      ? anonymousAuthorHtml("avatar-sm")
+      : userLinkHtml(commentAuthor.id, commentAuthor.nick, commentAuthor.avatar, "avatar-sm");
+
+    return `
+      <div class="comment" data-comment-id="${escapeHtml(c.id)}">
+        <div class="row-between" style="margin-bottom: 4px;">
+          <div class="comment-head" style="margin-bottom: 0;">
+            ${commentAuthorHtml}
+            <span class="hint">• ${escapeHtml(formatDate(c.createdAt))}</span>
+          </div>
+          ${canDeleteComment ? `<button type="button" class="delete-profile-comment-btn" data-comment-id="${escapeHtml(c.id)}">Удалить</button>` : ""}
+        </div>
+        <div>${escapeHtml(c.text)}</div>
+      </div>
+    `;
+  }).join("");
 
   const userPastesHtml = userPastes.map((p) => {
     const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
@@ -1722,31 +1776,57 @@ function renderUserProfilePage() {
       ${isOwnProfile ? `<button type="button" id="editOwnProfileBtn">Настройки профиля</button>` : ""}
     </div>
 
-    <article class="card profile-card">
-      <div class="profile-banner" ${bannerStyleAttr(targetUser.banner)}></div>
-      <div class="profile-body">
-        <div class="profile-header-row">
-          <div class="profile-identity">
-            ${avatarHtml(targetUser.avatar, targetUser.nick, "avatar-lg")}
-            <div>
-              <h2 class="profile-nick">${escapeHtml(targetUser.nick)}</h2>
-              <div class="profile-id">ID аккаунта: ${escapeHtml(targetUser.id)}</div>
+    <div class="profile-layout">
+      <div class="profile-main-col">
+        <article class="card profile-card">
+          <div class="profile-banner" ${bannerStyleAttr(targetUser.banner)}></div>
+          <div class="profile-body">
+            <div class="profile-header-row">
+              <div class="profile-identity">
+                ${avatarHtml(targetUser.avatar, targetUser.nick, "avatar-lg")}
+                <div>
+                  <h2 class="profile-nick">${escapeHtml(targetUser.nick)}</h2>
+                  <div class="profile-id">ID аккаунта: ${escapeHtml(targetUser.id)}</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="reactions-bar profile-reactions-bar">
+              <div class="reaction-group">
+                <button type="button" id="likeProfileBtn" class="reaction-btn ${userLikedProfile ? "active" : ""}">${ICON_LIKE_SVG}<span>${profileLikes}</span></button>
+                <button type="button" id="dislikeProfileBtn" class="reaction-btn ${userDislikedProfile ? "active" : ""}">${ICON_DISLIKE_SVG}<span>${profileDislikes}</span></button>
+              </div>
+              <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${profileViews}</span></span>
             </div>
           </div>
-        </div>
+        </article>
 
-        <div class="reactions-bar profile-reactions-bar">
-          <div class="reaction-group">
-            <button type="button" id="likeProfileBtn" class="reaction-btn ${userLikedProfile ? "active" : ""}">${ICON_LIKE_SVG}<span>${profileLikes}</span></button>
-            <button type="button" id="dislikeProfileBtn" class="reaction-btn ${userDislikedProfile ? "active" : ""}">${ICON_DISLIKE_SVG}<span>${profileDislikes}</span></button>
-          </div>
-          <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${profileViews}</span></span>
-        </div>
+        <h3>Пасты пользователя (${userPastes.length})</h3>
+        ${userPastesHtml}
       </div>
-    </article>
 
-    <h3 style="margin: 20px 0 12px;">Пасты пользователя (${userPastes.length})</h3>
-    ${userPastesHtml}
+      <article class="card profile-comments-panel">
+        <div class="comments-box" style="border-top: none; padding-top: 0; margin-top: 0;">
+          <div class="comments-header">
+            <span class="hint comments-title">Комментарии профиля (${profileComments.length})</span>
+            <button type="button" id="toggleProfileCommentsBtn">${profileCommentsCollapsed ? "Развернуть" : "Свернуть"}</button>
+          </div>
+          <div id="profileCommentsBody" style="display: ${profileCommentsCollapsed ? "none" : "block"};">
+            <div id="profileCommentsList">${profileCommentsHtml}</div>
+            <form id="profileCommentForm" class="comment-form" style="flex-direction: column;">
+              <div style="display: flex; gap: 8px; width: 100%;">
+                <input type="text" required placeholder="${currentUser ? "Написать комментарий в профиле..." : "Войдите, чтобы комментировать"}" ${currentUser ? "" : "disabled"} />
+                <button type="submit" ${currentUser ? "" : "disabled"}>Отправить</button>
+              </div>
+              <label class="anon-toggle-row" style="margin-top: 4px;">
+                <input type="checkbox" id="profileCommentAnonymous" class="anon-checkbox" ${currentUser ? "" : "disabled"} />
+                <span class="anon-toggle-text hint">Оставить анонимно</span>
+              </label>
+            </form>
+          </div>
+        </div>
+      </article>
+    </div>
   `;
 
   const editBtn = document.getElementById("editOwnProfileBtn");
@@ -1800,6 +1880,82 @@ function renderUserProfilePage() {
       freshTarget.dislikes = nextDislikes;
       renderAll();
     }
+  });
+
+  document.getElementById("toggleProfileCommentsBtn").addEventListener("click", () => {
+    profileCommentsCollapsed = !profileCommentsCollapsed;
+    renderAll();
+  });
+
+  document.getElementById("profileCommentForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!supabaseClient) return;
+    const curUser = getCurrentUser();
+    if (!curUser) return openAuthModal(false);
+
+    const input = e.target.querySelector('input[type="text"]');
+    const isAnon = Boolean(document.getElementById("profileCommentAnonymous")?.checked);
+    const text = input.value.trim();
+    if (!text) return;
+
+    const freshTarget = state.users.find((u) => u.id === targetUser.id);
+    if (!freshTarget) return;
+
+    const nextComments = [
+      ...(Array.isArray(freshTarget.profileComments) ? freshTarget.profileComments : []),
+      {
+        id: "pc_" + Date.now(),
+        userId: curUser.id,
+        isAnonymous: isAnon,
+        authorNick: isAnon ? "Anonymous" : curUser.nick,
+        authorAvatar: isAnon ? "" : curUser.avatar,
+        createdAt: new Date().toISOString(),
+        text
+      }
+    ];
+
+    const { error } = await supabaseClient
+      .from("profiles")
+      .update({ profile_comments: nextComments })
+      .eq("id", freshTarget.id);
+
+    if (error) {
+      alert("Ошибка отправки комментария профиля: " + error.message);
+      return;
+    }
+
+    input.value = "";
+    await refreshFromSupabase();
+    renderAll();
+  });
+
+  list.querySelectorAll(".delete-profile-comment-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!supabaseClient) return;
+      const curUser = getCurrentUser();
+      if (!curUser) return;
+
+      const commentId = btn.dataset.commentId;
+      const freshTarget = state.users.find((u) => u.id === targetUser.id);
+      if (!freshTarget) return;
+
+      const nextComments = (freshTarget.profileComments || []).filter(
+        (c) => !(c.id === commentId && c.userId === curUser.id)
+      );
+
+      const { error } = await supabaseClient
+        .from("profiles")
+        .update({ profile_comments: nextComments })
+        .eq("id", freshTarget.id);
+
+      if (error) {
+        alert("Ошибка удаления комментария профиля: " + error.message);
+        return;
+      }
+
+      await refreshFromSupabase();
+      renderAll();
+    });
   });
 }
 
