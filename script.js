@@ -100,6 +100,7 @@ let profileCommentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let draftFameAvatarUrl = "";
 let realtimeChannel = null;
+let lastWindowWidth = window.innerWidth;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
@@ -108,6 +109,16 @@ let mentionJumpIndex = -1;
 const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
 let openedUserId = urlParams.get("user");
+
+function isTypingInCommentForm() {
+  const activeEl = document.activeElement;
+  if (!activeEl) return false;
+  return Boolean(
+    activeEl.id === "profileCommentInput" ||
+      activeEl.closest("#profileCommentForm") ||
+      activeEl.closest("#singleCommentForm")
+  );
+}
 
 function loadSessionUserId() {
   try {
@@ -338,19 +349,27 @@ function subscribeRealtime() {
     .channel("trollbin-live-sync")
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
-      renderAll();
+      if (!isTypingInCommentForm()) {
+        renderAll();
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async () => {
       await refreshFromSupabase();
-      renderAll();
+      if (!isTypingInCommentForm()) {
+        renderAll();
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async () => {
       await refreshFromSupabase();
-      renderChat(true);
+      if (!isTypingInCommentForm()) {
+        renderChat(true);
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "fame_persons" }, async () => {
       await refreshFromSupabase();
-      renderFameList();
+      if (!isTypingInCommentForm()) {
+        renderFameList();
+      }
     })
     .subscribe((status) => {
       if (status === "CHANNEL_ERROR") {
@@ -2261,7 +2280,12 @@ document.getElementById("pastesContainer").addEventListener("click", (e) => {
 
 window.addEventListener("resize", () => {
   syncFooterVisibility();
-  if (openedUserId && !openedPasteId) {
+  if (isTypingInCommentForm()) {
+    return;
+  }
+  const widthChanged = Math.abs(window.innerWidth - lastWindowWidth) > 20;
+  lastWindowWidth = window.innerWidth;
+  if (widthChanged && openedUserId && !openedPasteId) {
     renderUserProfilePage();
   }
 });
