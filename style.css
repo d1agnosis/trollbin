@@ -170,6 +170,233 @@ main {
   display: block;
 }
 
+/* ===== FAME LIST (ПЕРЕЛИВАЮЩИЕСЯ КАРТОЧКИ С ВЫБОРОМ ЦВЕТА) ===== */
+@keyframes fameBorderGlow {
+  0% {
+    box-shadow: 0 0 12px color-mix(in srgb, var(--fame-accent, #ff3333) 14%, transparent),
+      inset 0 0 18px color-mix(in srgb, var(--fame-accent, #ff3333) 5%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 26px color-mix(in srgb, var(--fame-accent, #ff3333) 38%, transparent),
+      inset 0 0 28px color-mix(in srgb, var(--fame-accent, #ff3333) 14%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 12px color-mix(in srgb, var(--fame-accent, #ff3333) 14%, transparent),
+      inset 0 0 18px color-mix(in srgb, var(--fame-accent, #ff3333) 5%, transparent);
+  }
+}
+
+@keyframes fameShineSweep {
+  0% {
+    transform: translateX(-150%) skewX(-22deg);
+  }
+  55%,
+  100% {
+    transform: translateX(270%) skewX(-22deg);
+  }
+}
+
+.fame-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.fame-card {
+  --fame-accent: #ff3333;
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--fame-accent) 13%, #0e0b0b) 0%,
+    #0e0c0c 50%,
+    color-mix(in srgb, var(--fame-accent) 18%, #0e0b0b) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--fame-accent) 65%, #1a1010);
+  border-radius: 8px;
+  padding: 22px 18px 18px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  transition: transform 0.18s ease, border-color 0.18s ease;
+  animation: fameBorderGlow 3.6s ease-in-out infinite;
+}
+
+.fame-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 48%;
+  height: 100%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--fame-accent) 18%, transparent),
+    color-mix(in srgb, var(--fame-accent) 30%, rgba(255, 255, 255, 0.12)),
+    transparent
+  );
+  pointer-events: none;
+  animation: fameShineSweep 4.4s ease-in-out infinite;
+}
+
+.fame-card:nth-child(2n)::before {
+  animation-delay: 1.4s;
+}
+
+.fame-card:nth-child(3n)::before {
+  animation-delay: 2.7s;
+}
+
+.fame-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--fame-accent);
+}
+
+.fame-edit-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  padding: 4px 8px;
+  font-size: 12px;
+  background: rgba(12, 10, 10, 0.85);
+  border: 1px solid var(--fame-accent);
+  color: var(--fame-accent);
+}
+
+.fame-avatar-wrap {
+  position: relative;
+  margin-bottom: 14px;
+}
+
+.fame-avatar {
+  width: 104px;
+  height: 104px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 2px solid var(--fame-accent);
+  background: #140c0c;
+  color: var(--fame-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 34px;
+  font-weight: bold;
+  box-shadow: 0 0 18px color-mix(in srgb, var(--fame-accent) 40%, transparent);
+}
+
+.fame-badge {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: bold;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 3px;
+  color: var(--fame-accent);
+  background: color-mix(in srgb, var(--fame-accent) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fame-accent) 55%, transparent);
+  margin-bottom: 10px;
+}
+
+.fame-nick {
+  margin: 0 0 8px;
+  font-size: 21px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  color: var(--fame-accent);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--fame-accent) 45%, transparent);
+  word-break: break-word;
+}
+
+.fame-short-desc {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--fame-accent) 65%, #d6d6d6);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fame-more-hint {
+  margin-top: auto;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: color-mix(in srgb, var(--fame-accent) 70%, #888888);
+  border-top: 1px solid color-mix(in srgb, var(--fame-accent) 28%, #1e1414);
+  padding-top: 10px;
+  width: 100%;
+}
+
+.fame-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fame-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.fame-swatch-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.fame-modal-box {
+  --fame-accent: #ff3333;
+  max-width: 640px;
+  border-color: var(--fame-accent);
+  box-shadow: 0 0 32px color-mix(in srgb, var(--fame-accent) 32%, transparent);
+}
+
+.fame-modal-hero {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fame-accent) 35%, #221414);
+}
+
+.fame-modal-avatar {
+  width: 92px;
+  height: 92px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 2px solid var(--fame-accent);
+  background: #140c0c;
+  color: var(--fame-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  font-weight: bold;
+  flex-shrink: 0;
+}
+
+.fame-modal-fulltext {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+  font-size: 14px;
+  color: color-mix(in srgb, var(--fame-accent) 75%, #e5e5e5);
+  margin: 0;
+}
+
 /* Удобный редактор пасты */
 #sec-add .card {
   padding: 20px;
@@ -587,7 +814,7 @@ textarea {
 }
 
 .modal-wide {
-  max-width: 460px;
+  max-width: 480px;
 }
 
 .row-between {
@@ -1053,7 +1280,8 @@ textarea {
 
 @media (max-width: 680px) {
   .footer-grid,
-  .banner-presets {
+  .banner-presets,
+  .fame-grid {
     grid-template-columns: 1fr;
     gap: 14px;
   }
