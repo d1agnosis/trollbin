@@ -1167,24 +1167,27 @@ async function deletePasteById(pasteId, redirectHome = false) {
 }
 
 async function registerPasteView(pasteId) {
-  if (!supabaseClient) return;
-  try {
-    const raw = sessionStorage.getItem(VIEWED_PASTES_KEY);
-    const viewed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(viewed) || viewed.includes(pasteId)) return;
+  if (!supabaseClient || !pasteId) return;
+  if (getCooldownRemainingMs("paste_view", pasteId) > 0) return;
 
-    const paste = state.pastes.find((p) => p.id === pasteId);
-    if (!paste) return;
+  const paste = state.pastes.find((p) => p.id === pasteId);
+  if (!paste) return;
 
-    const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
-    const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
-    if (!error) {
-      paste.views = nextViews;
-      viewed.push(pasteId);
-      sessionStorage.setItem(VIEWED_PASTES_KEY, JSON.stringify(viewed));
+  const nextViews = (typeof paste.views === "number" ? paste.views : 0) + 1;
+  const { error } = await supabaseClient.from("pastes").update({ views: nextViews }).eq("id", pasteId);
+  if (!error) {
+    paste.views = nextViews;
+    markCooldownNow("paste_view", pasteId);
+    try {
+      const raw = sessionStorage.getItem(VIEWED_PASTES_KEY);
+      const viewed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(viewed) && !viewed.includes(pasteId)) {
+        viewed.push(pasteId);
+        sessionStorage.setItem(VIEWED_PASTES_KEY, JSON.stringify(viewed));
+      }
+    } catch {
+      // Игнорируем ошибки хранилища сессии
     }
-  } catch {
-    // Игнорируем ошибки хранилища сессии
   }
 }
 
@@ -1195,29 +1198,24 @@ async function registerProfileView(userId) {
 
   if (getCooldownRemainingMs("view", userId) > 0) return;
 
-  try {
-    const raw = sessionStorage.getItem(VIEWED_PROFILES_KEY);
-    const viewed = raw ? JSON.parse(raw) : [];
-    if (Array.isArray(viewed) && viewed.includes(userId)) {
-      markCooldownNow("view", userId);
-      return;
-    }
+  const targetUser = state.users.find((u) => u.id === userId);
+  if (!targetUser) return;
 
-    const targetUser = state.users.find((u) => u.id === userId);
-    if (!targetUser) return;
-
-    const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
-    const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
-    if (!error) {
-      targetUser.views = nextViews;
-      markCooldownNow("view", userId);
-      if (Array.isArray(viewed)) {
+  const nextViews = (typeof targetUser.views === "number" ? targetUser.views : 0) + 1;
+  const { error } = await supabaseClient.from("profiles").update({ views: nextViews }).eq("id", userId);
+  if (!error) {
+    targetUser.views = nextViews;
+    markCooldownNow("view", userId);
+    try {
+      const raw = sessionStorage.getItem(VIEWED_PROFILES_KEY);
+      const viewed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(viewed) && !viewed.includes(userId)) {
         viewed.push(userId);
         sessionStorage.setItem(VIEWED_PROFILES_KEY, JSON.stringify(viewed));
       }
+    } catch {
+      // Игнорируем ошибки хранилища сессии
     }
-  } catch {
-    // Игнорируем ошибки хранилища сессии
   }
 }
 
@@ -1859,10 +1857,11 @@ function renderUserProfilePage() {
 
   const likeCooldownRem = getCooldownRemainingMs("like", targetUser.id);
   const dislikeCooldownRem = getCooldownRemainingMs("dislike", targetUser.id);
+  const viewCooldownRem = getCooldownRemainingMs("view", targetUser.id);
   const cooldownHintText =
-    likeCooldownRem > 0 || dislikeCooldownRem > 0
-      ? `Кулдаун 24ч активен: лайк через ${likeCooldownRem > 0 ? formatCooldownDuration(likeCooldownRem) : "готов"}, дизлайк через ${dislikeCooldownRem > 0 ? formatCooldownDuration(dislikeCooldownRem) : "готов"}`
-      : "Лайк, дизлайк и просмотр засчитываются раз в 24 часа";
+    likeCooldownRem > 0 || dislikeCooldownRem > 0 || viewCooldownRem > 0
+      ? `Кулдаун 24ч: лайк ${likeCooldownRem > 0 ? formatCooldownDuration(likeCooldownRem) : "готов"}, дизлайк ${dislikeCooldownRem > 0 ? formatCooldownDuration(dislikeCooldownRem) : "готов"}, просмотр ${viewCooldownRem > 0 ? formatCooldownDuration(viewCooldownRem) : "готов"}`
+      : "Просмотры, лайки и дизлайки добавляются раз в 24 часа";
 
   const profileComments = Array.isArray(targetUser.profileComments) ? targetUser.profileComments : [];
   const profileCommentsHtml =
