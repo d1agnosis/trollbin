@@ -4,9 +4,10 @@ const SESSION_USER_KEY = "trollbin_session_user_v1";
 const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
 const PROFILE_COOLDOWN_KEY = "trollbin_profile_cooldown_v1";
+const PINNED_CHAT_STORAGE_KEY = "trollbin_pinned_chat_v1";
 const COOLDOWN_24H_MS = 24 * 60 * 60 * 1000;
 
-// Ник или ID владельца, которому доступно добавление и редактирование Fame List
+// Ник или ID владельца, которому доступно добавление и редактирование Fame List и закрепление в чате
 const OWNER_NICK = "d1agnoz";
 
 const FAME_COLOR_PRESETS = [
@@ -86,11 +87,35 @@ const BANNER_PRESETS = [
   }
 ];
 
+function loadLocalPinnedMessage() {
+  try {
+    const raw = localStorage.getItem(PINNED_CHAT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalPinnedMessage(pinned) {
+  try {
+    if (pinned) {
+      localStorage.setItem(PINNED_CHAT_STORAGE_KEY, JSON.stringify(pinned));
+    } else {
+      localStorage.removeItem(PINNED_CHAT_STORAGE_KEY);
+    }
+  } catch {
+    // Игнорируем ошибки хранилища
+  }
+}
+
 let state = {
   users: [],
   currentUserId: loadSessionUserId(),
   pastes: [],
   messages: [],
+  pinnedMessage: loadLocalPinnedMessage(),
   famePersons: [...DEFAULT_FAME_PERSONS],
   loaded: false
 };
@@ -311,11 +336,12 @@ async function refreshFromSupabase() {
     return;
   }
 
-  const [usersRes, pastesRes, messagesRes, fameRes] = await Promise.all([
+  const [usersRes, pastesRes, messagesRes, fameRes, chatMetaRes] = await Promise.all([
     supabaseClient.from("profiles").select("*"),
     supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
     supabaseClient.from("messages").select("*").limit(200),
-    supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true })
+    supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true }),
+    supabaseClient.from("chat_meta").select("pinned_message").eq("id", "main").maybeSingle()
   ]);
 
   if (usersRes.error) {
@@ -334,6 +360,15 @@ async function refreshFromSupabase() {
     console.warn("Ошибка загрузки чата:", messagesRes.error);
   } else if (Array.isArray(messagesRes.data)) {
     state.messages = sortMessagesByTime(messagesRes.data.map(normalizeMessageRow));
+  }
+
+  if (chatMetaRes && !chatMetaRes.error) {
+    const serverPinned =
+      chatMetaRes.data && chatMetaRes.data.pinned_message && typeof chatMetaRes.data.pinned_message === "object"
+        ? chatMetaRes.data.pinned_message
+        : null;
+    state.pinnedMessage = serverPinned;
+    saveLocalPinnedMessage(serverPinned);
   }
 
   if (!fameRes.error && Array.isArray(fameRes.data)) {
@@ -370,6 +405,12 @@ function subscribeRealtime() {
       await refreshFromSupabase();
       if (!isCommentBusy()) {
         renderChat(true);
+      }
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "chat_meta" }, async () => {
+      await refreshFromSupabase();
+      if (!isCommentBusy()) {
+        renderChat(false);
       }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "fame_persons" }, async () => {
@@ -1280,7 +1321,104 @@ document.getElementById("usersContainer")?.addEventListener("click", (e) => {
   }
 });
 
-// ===== ГЛОБАЛЬНЫЙ ЧАТ (TELEGRAM STYLE) =====
+// ===== ГЛОБАЛЬНЫЙ ЧАТ (TELEGRAM STYLE + ЗАКРЕП СОЗДАТЕЛЕМ) =====
+async function persistPinnedMessage(pinnedObj) {
+  state.pinnedMessage = pinnedObj || null;
+  saveLocalPinnedMessage(state.pinnedMessage);
+
+  if (supabaseClient) {
+    const { error } = await supabaseClient
+      .from("chat_meta")
+      .upsert(
+        {
+          id: "main",
+          pinned_message: state.pinnedMessage,
+          updated_at: new Date().toISOString()
+        },
+        { onConflict: "id" }
+      );
+    if (error) {
+      console.warn("Не удалось сохранить закреп в chat_meta:", error.message);
+    }
+  }
+}
+
+async function setPinnedChatMessage(msg) {
+  if (!isOwnerUser() || !msg) return;
+  const payload = {
+    id: msg.id,
+    userId: msg.userId,
+    authorNick: msg.authorNick,
+    text: msg.text || (msg.mediaUrl ? "Фото / Медиа" : "Сообщение")
+  };
+  await persistPinnedMessage(payload);
+  renderChat(false);
+}
+
+async function unpinChatMessage() {
+  if (!isOwnerUser()) return;
+  await persistPinnedMessage(null);
+  renderChat(false);
+}
+
+function ensurePinnedBannerElement() {
+  const box = document.getElementById("chatMessages");
+  if (!box || !box.parentElement) return null;
+
+  let banner = document.getElementById("chatPinnedBanner");
+  if (!banner) {
+    banner = document.createElement("div");
+    banner.id = "chatPinnedBanner";
+    banner.style.cssText =
+      "display: none; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; margin-bottom: 8px; border-left: 3px solid #ff3333; background: rgba(255, 51, 51, 0.08); border-radius: 6px; cursor: pointer;";
+    box.parentElement.insertBefore(banner, box);
+  }
+  return banner;
+}
+
+function renderPinnedBanner() {
+  const banner = ensurePinnedBannerElement();
+  if (!banner) return;
+
+  const pinned = state.pinnedMessage;
+  if (!pinned) {
+    banner.style.display = "none";
+    banner.innerHTML = "";
+    return;
+  }
+
+  const canManagePin = isOwnerUser();
+  banner.style.display = "flex";
+  banner.dataset.scrollPinnedId = pinned.id || "";
+  banner.innerHTML = `
+    <div style="min-width: 0; flex: 1;">
+      <div style="font-size: 12px; font-weight: 700; color: #ff5555;">📌 Закреплено • ${escapeHtml(pinned.authorNick || "Сообщение")}</div>
+      <div style="font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(pinned.text || "Сообщение")}</div>
+    </div>
+    ${canManagePin ? `<button type="button" id="unpinChatMessageBtn" title="Убрать закреп" style="flex-shrink: 0; padding: 4px 8px; font-size: 12px;">Убрать</button>` : ""}
+  `;
+}
+
+document.addEventListener("click", async (e) => {
+  const unpinBtn = e.target.closest("#unpinChatMessageBtn");
+  if (unpinBtn) {
+    e.stopPropagation();
+    await unpinChatMessage();
+    return;
+  }
+
+  const banner = e.target.closest("#chatPinnedBanner");
+  if (banner) {
+    const targetId = banner.dataset.scrollPinnedId;
+    if (targetId) {
+      const targetEl = document.getElementById("chat-msg-" + targetId);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }
+});
+
 function isMessageForCurrentUser(msg, user) {
   if (!user || !msg || msg.userId === user.id) return false;
   const nickLower = (user.nick || "").toLowerCase();
@@ -1378,8 +1516,10 @@ function renderChat(scrollToBottom = false) {
   if (!box) return;
 
   syncFooterVisibility();
+  renderPinnedBanner();
 
   const user = getCurrentUser();
+  const canPin = isOwnerUser();
   if (membersStat) {
     membersStat.textContent = `${state.users.length} участников • ${state.messages.length} сообщений`;
   }
@@ -1405,8 +1545,8 @@ function renderChat(scrollToBottom = false) {
   const visibleMessages = filterQuery
     ? sortedMessages.filter(
         (m) =>
-          m.text.toLowerCase().includes(filterQuery) ||
-          m.authorNick.toLowerCase().includes(filterQuery)
+          m.text.toLowerCase().includes(query) ||
+          m.authorNick.toLowerCase().includes(query)
       )
     : sortedMessages;
 
@@ -1422,6 +1562,7 @@ function renderChat(scrollToBottom = false) {
       const isOwn = Boolean(user && user.id === m.userId);
       const canDelete = isOwn;
       const isMentioned = isMessageForCurrentUser(m, user);
+      const isPinned = Boolean(state.pinnedMessage && state.pinnedMessage.id === m.id);
 
       const replyHtml = m.replyTo
         ? `
@@ -1437,6 +1578,10 @@ function renderChat(scrollToBottom = false) {
           ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" class="tg-msg-media" />`
           : "";
 
+      const pinBtnHtml = canPin
+        ? `<button type="button" class="${isPinned ? "unpin-msg-btn" : "pin-msg-btn"}" data-pin-msg="${escapeHtml(m.id)}" title="${isPinned ? "Открепить сообщение" : "Закрепить сообщение"}">${isPinned ? "📌✕" : "📌"}</button>`
+        : "";
+
       return `
         <div class="tg-msg-row ${isOwn ? "own" : ""}" id="chat-msg-${escapeHtml(m.id)}" data-msg-id="${escapeHtml(m.id)}">
           <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
@@ -1444,8 +1589,9 @@ function renderChat(scrollToBottom = false) {
           </a>
           <div class="tg-bubble ${isMentioned ? "mentioned" : ""}">
             <div class="tg-bubble-top">
-              <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}</span>
+              <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}${isPinned ? " • 📌" : ""}</span>
               <div class="tg-msg-actions">
+                ${pinBtnHtml}
                 <button type="button" class="reply-msg-btn" data-reply-msg="${escapeHtml(m.id)}" title="Ответить">↩</button>
                 ${canDelete ? `<button type="button" class="delete-msg-btn" data-delete-msg="${escapeHtml(m.id)}" title="Удалить">✕</button>` : ""}
               </div>
@@ -1596,6 +1742,19 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     return;
   }
 
+  const pinBtn = e.target.closest("[data-pin-msg]");
+  if (pinBtn) {
+    if (!isOwnerUser()) return;
+    const msgId = pinBtn.dataset.pinMsg;
+    if (state.pinnedMessage && state.pinnedMessage.id === msgId) {
+      await unpinChatMessage();
+    } else {
+      const msg = state.messages.find((m) => m.id === msgId);
+      if (msg) await setPinnedChatMessage(msg);
+    }
+    return;
+  }
+
   const mentionInsert = e.target.closest("[data-mention-insert]");
   if (mentionInsert) {
     const input = document.getElementById("chatInput");
@@ -1649,6 +1808,9 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     if (error) {
       alert("Ошибка удаления сообщения: " + error.message);
       return;
+    }
+    if (state.pinnedMessage && state.pinnedMessage.id === msgId && isOwnerUser()) {
+      await unpinChatMessage();
     }
     await refreshFromSupabase();
     renderChat(false);
@@ -2311,7 +2473,7 @@ function renderAll() {
   } else if (openedUserId) {
     renderUserProfilePage();
   } else {
-    document.title = "TROLLBIN // Minimal Red";
+    document.title = "TROLLBIN";
     renderPastes();
   }
 }
