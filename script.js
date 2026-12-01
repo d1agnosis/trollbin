@@ -111,7 +111,7 @@ const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
 let openedUserId = urlParams.get("user");
 
-function touchCommentInteraction(ms = 3500) {
+function touchCommentInteraction(ms = 6000) {
   commentInteractionUntil = Date.now() + ms;
 }
 
@@ -1789,6 +1789,39 @@ function buildProfileCommentElement(c, currentUser, isOwnProfile) {
   return wrapper;
 }
 
+function attachDeleteProfileCommentListener(btn, targetUser) {
+  btn.addEventListener("click", async () => {
+    touchCommentInteraction(5000);
+    if (!supabaseClient) return;
+    const curUser = getCurrentUser();
+    if (!curUser) return;
+
+    const commentId = btn.dataset.profileCommentId;
+    const freshTarget = state.users.find((u) => u.id === targetUser.id);
+    if (!freshTarget) return;
+
+    const ownerOfProfile = curUser.id === freshTarget.id;
+    const nextComments = (freshTarget.profileComments || []).filter(
+      (c) => !(c.id === commentId && (ownerOfProfile || c.userId === curUser.id))
+    );
+
+    freshTarget.profileComments = nextComments;
+    const rowEl = btn.closest(`.comment[data-profile-comment-id="${CSS.escape(commentId)}"]`);
+    if (rowEl) rowEl.remove();
+    const titleEl = document.getElementById("profileCommentsTitle");
+    if (titleEl) titleEl.textContent = `Комментарии профиля (${nextComments.length})`;
+
+    const { error } = await supabaseClient
+      .from("profiles")
+      .update({ profile_comments: nextComments })
+      .eq("id", freshTarget.id);
+
+    if (error) {
+      alert("Ошибка удаления комментария: " + error.message);
+    }
+  });
+}
+
 // Рендер профиля пользователя (?user=ID)
 function renderUserProfilePage() {
   document.getElementById("homeHeroBlock").style.display = "none";
@@ -1873,6 +1906,7 @@ function renderUserProfilePage() {
   }).join("") || `<div class="card hint">Пользователь ещё не опубликовал ни одной пасты.</div>`;
 
   const isNarrow = window.innerWidth <= 1120;
+  const sidebarPosition = isNarrow || isMobileViewport() ? "static" : "sticky";
 
   list.innerHTML = `
     <div style="${isNarrow ? "" : "width: min(1180px, calc(100vw - 40px)); margin-left: 50%; transform: translateX(-50%);"}">
@@ -1911,7 +1945,7 @@ function renderUserProfilePage() {
           ${userPastesHtml}
         </div>
 
-        <aside class="card profile-comments-sidebar" style="margin: 0; position: ${isNarrow ? "static" : "sticky"}; top: 16px;">
+        <aside class="card profile-comments-sidebar" style="margin: 0; position: ${sidebarPosition}; top: 16px;">
           <div class="comments-header" style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;">
             <span class="hint comments-title" id="profileCommentsTitle" style="margin: 0;">Комментарии профиля (${profileComments.length})</span>
             <button type="button" id="toggleProfileCommentsBtn" style="margin-left: auto; flex-shrink: 0;">${profileCommentsCollapsed ? "Развернуть" : "Свернуть"}</button>
@@ -1940,8 +1974,8 @@ function renderUserProfilePage() {
 
   const commentInputEl = document.getElementById("profileCommentInput");
   if (commentInputEl) {
-    commentInputEl.addEventListener("focus", () => touchCommentInteraction(6000));
-    commentInputEl.addEventListener("input", () => touchCommentInteraction(6000));
+    commentInputEl.addEventListener("focus", () => touchCommentInteraction(8000));
+    commentInputEl.addEventListener("input", () => touchCommentInteraction(8000));
   }
 
   const editBtn = document.getElementById("editOwnProfileBtn");
@@ -2022,7 +2056,7 @@ function renderUserProfilePage() {
 
   document.getElementById("profileCommentForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    touchCommentInteraction(5000);
+    touchCommentInteraction(6000);
     if (!supabaseClient) return;
     const curUser = getCurrentUser();
     if (!curUser) return openAuthModal(false);
@@ -2052,14 +2086,20 @@ function renderUserProfilePage() {
     ];
 
     freshTarget.profileComments = nextComments;
-    if (input) input.value = "";
+    if (input) {
+      input.value = "";
+      input.focus({ preventScroll: true });
+    }
     if (anonCheckbox) anonCheckbox.checked = false;
 
     const commentsListEl = document.getElementById("profileCommentsList");
     const emptyHint = document.getElementById("emptyProfileCommentsHint");
     if (emptyHint) emptyHint.remove();
     if (commentsListEl) {
-      commentsListEl.appendChild(buildProfileCommentElement(newComment, curUser, curUser.id === freshTarget.id));
+      const commentEl = buildProfileCommentElement(newComment, curUser, curUser.id === freshTarget.id);
+      const delBtn = commentEl.querySelector(".delete-profile-comment-btn");
+      if (delBtn) attachDeleteProfileCommentListener(delBtn, freshTarget);
+      commentsListEl.appendChild(commentEl);
       commentsListEl.scrollTop = commentsListEl.scrollHeight;
     }
     const titleEl = document.getElementById("profileCommentsTitle");
@@ -2079,36 +2119,7 @@ function renderUserProfilePage() {
   });
 
   list.querySelectorAll(".delete-profile-comment-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      touchCommentInteraction(4000);
-      if (!supabaseClient) return;
-      const curUser = getCurrentUser();
-      if (!curUser) return;
-
-      const commentId = btn.dataset.profileCommentId;
-      const freshTarget = state.users.find((u) => u.id === targetUser.id);
-      if (!freshTarget) return;
-
-      const ownerOfProfile = curUser.id === freshTarget.id;
-      const nextComments = (freshTarget.profileComments || []).filter(
-        (c) => !(c.id === commentId && (ownerOfProfile || c.userId === curUser.id))
-      );
-
-      freshTarget.profileComments = nextComments;
-      const rowEl = list.querySelector(`.comment[data-profile-comment-id="${CSS.escape(commentId)}"]`);
-      if (rowEl) rowEl.remove();
-      const titleEl = document.getElementById("profileCommentsTitle");
-      if (titleEl) titleEl.textContent = `Комментарии профиля (${nextComments.length})`;
-
-      const { error } = await supabaseClient
-        .from("profiles")
-        .update({ profile_comments: nextComments })
-        .eq("id", freshTarget.id);
-
-      if (error) {
-        alert("Ошибка удаления комментария: " + error.message);
-      }
-    });
+    attachDeleteProfileCommentListener(btn, targetUser);
   });
 }
 
@@ -2221,7 +2232,7 @@ function renderSinglePastePage() {
 
   document.getElementById("singleCommentForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    touchCommentInteraction(5000);
+    touchCommentInteraction(6000);
     if (!supabaseClient) return;
     const curUser = getCurrentUser();
     if (!curUser) return openAuthModal(false);
