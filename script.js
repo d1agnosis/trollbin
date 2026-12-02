@@ -6,10 +6,7 @@ const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
 const READ_MENTIONS_KEY = "trollbin_read_mentions_v1";
 const VIEW_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
-// Единый часовой пояс для всех пользователей сайта (одинаковое время у каждого)
 const DISPLAY_TIME_ZONE = "Europe/Amsterdam";
-
-// Ник или ID владельца, которому доступно добавление и редактирование Fame List, а также удаление любых паст
 const OWNER_NICK = "d1agnoz";
 
 const FAME_COLOR_PRESETS = [
@@ -109,6 +106,9 @@ let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
 let mentionJumpIndex = 0;
 
+// ID сообщений, которые сейчас отправляются или удаляются локально
+const inflightMessageIds = new Set();
+const recentlyDeletedIds = new Set();
 const pendingViewLocks = new Set();
 
 const urlParams = new URLSearchParams(window.location.search);
@@ -295,6 +295,43 @@ function sortMessagesByTime(list) {
   });
 }
 
+// Безопасное слияние серверного списка сообщений с текущим состоянием:
+// не затирает сообщения, которые сейчас отправляются, и не возвращает удалённые
+function mergeMessagesSafely(serverRows) {
+  const map = new Map();
+
+  for (const m of state.messages) {
+    if (recentlyDeletedIds.has(m.id)) continue;
+    if (inflightMessageIds.has(m.id)) {
+      map.set(m.id, m);
+    }
+  }
+
+  for (const row of serverRows) {
+    const normalized = normalizeMessageRow(row);
+    if (recentlyDeletedIds.has(normalized.id)) continue;
+    map.set(normalized.id, normalized);
+  }
+
+  return sortMessagesByTime([...map.values()]).slice(-150);
+}
+
+function upsertSingleMessage(rowOrMsg, { fromServer = false } = {}) {
+  const incoming = rowOrMsg.created_at !== undefined ? normalizeMessageRow(rowOrMsg) : rowOrMsg;
+  if (!incoming || !incoming.id || recentlyDeletedIds.has(incoming.id)) return false;
+
+  const existing = state.messages.find((m) => m.id === incoming.id);
+  // Если сообщение уже подтверждено сервером, не затираем его более ранним локальным черновиком
+  if (existing && existing._confirmed && !fromServer) {
+    return false;
+  }
+
+  const nextMap = new Map(state.messages.map((m) => [m.id, m]));
+  nextMap.set(incoming.id, { ...incoming, _confirmed: fromServer || existing?._confirmed || false });
+  state.messages = sortMessagesByTime([...nextMap.values()]).slice(-150);
+  return true;
+}
+
 function isChatSectionActive() {
   const chatSection = document.getElementById("sec-chat");
   return Boolean(chatSection && chatSection.classList.contains("active"));
@@ -327,18 +364,17 @@ async function fetchMessagesOnly() {
     .from("messages")
     .select("*")
     .order("created_at", { ascending: false })
-    .limit(200);
+    .limit(150);
 
   if (error || !Array.isArray(data)) return;
 
-  const nextSorted = sortMessagesByTime(data.map(normalizeMessageRow));
-  const prevSig = state.messages.map((m) => `${m.id}:${m.createdAt}`).join("|");
-  const nextSig = nextSorted.map((m) => `${m.id}:${m.createdAt}`).join("|");
+  const prevSig = state.messages.map((m) => m.id).join("|");
+  const nextMerged = mergeMessagesSafely(data);
+  const nextSig = nextMerged.map((m) => m.id).join("|");
 
-  if (prevSig !== nextSig) {
-    const wasNearBottom = isChatNearBottom();
-    state.messages = nextSorted;
-    renderChat(wasNearBottom);
+  state.messages = nextMerged;
+  if (prevSig !== nextSig && isChatSectionActive()) {
+    renderChat(isChatNearBottom());
   }
 }
 
@@ -355,26 +391,20 @@ async function refreshFromSupabase() {
       .from("messages")
       .select("*")
       .order("created_at", { ascending: false })
-      .limit(200),
+      .limit(150),
     supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true })
   ]);
 
-  if (usersRes.error) {
-    console.error("Ошибка загрузки профилей:", usersRes.error);
-  } else if (Array.isArray(usersRes.data)) {
+  if (!usersRes.error && Array.isArray(usersRes.data)) {
     state.users = usersRes.data.map(normalizeUserRow);
   }
 
-  if (pastesRes.error) {
-    console.error("Ошибка загрузки паст:", pastesRes.error);
-  } else if (Array.isArray(pastesRes.data)) {
+  if (!pastesRes.error && Array.isArray(pastesRes.data)) {
     state.pastes = pastesRes.data.map(normalizePasteRow);
   }
 
-  if (messagesRes.error) {
-    console.warn("Ошибка загрузки чата:", messagesRes.error);
-  } else if (Array.isArray(messagesRes.data)) {
-    state.messages = sortMessagesByTime(messagesRes.data.map(normalizeMessageRow));
+  if (!messagesRes.error && Array.isArray(messagesRes.data)) {
+    state.messages = mergeMessagesSafely(messagesRes.data);
   }
 
   if (!fameRes.error && Array.isArray(fameRes.data)) {
@@ -401,21 +431,18 @@ function subscribeRealtime() {
     })
     .on("broadcast", { event: "new-message" }, ({ payload }) => {
       if (!payload || !payload.id) return;
-      const incoming = normalizeMessageRow(payload);
       const wasNearBottom = isChatNearBottom();
-      const idx = state.messages.findIndex((m) => m.id === incoming.id);
-      if (idx >= 0) {
-        state.messages[idx] = incoming;
-      } else {
-        state.messages.push(incoming);
+      if (upsertSingleMessage(payload, { fromServer: false }) && isChatSectionActive()) {
+        renderChat(wasNearBottom);
       }
-      state.messages = sortMessagesByTime(state.messages).slice(-200);
-      renderChat(wasNearBottom);
     })
     .on("broadcast", { event: "delete-message" }, ({ payload }) => {
       if (!payload || !payload.id) return;
+      recentlyDeletedIds.add(payload.id);
       state.messages = state.messages.filter((m) => m.id !== payload.id);
-      renderChat(false);
+      if (isChatSectionActive()) {
+        renderChat(false);
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
@@ -433,26 +460,24 @@ function subscribeRealtime() {
       const wasNearBottom = isChatNearBottom();
 
       if (payload.eventType === "INSERT" && payload.new) {
-        const incoming = normalizeMessageRow(payload.new);
-        const idx = state.messages.findIndex((m) => m.id === incoming.id);
-        if (idx >= 0) {
-          state.messages[idx] = incoming;
-        } else {
-          state.messages.push(incoming);
+        inflightMessageIds.delete(payload.new.id);
+        const changed = upsertSingleMessage(payload.new, { fromServer: true });
+        if (changed && isChatSectionActive()) {
+          const user = getCurrentUser();
+          const isMine = Boolean(user && payload.new.user_id === user.id);
+          renderChat(wasNearBottom || isMine);
         }
-        state.messages = sortMessagesByTime(state.messages).slice(-200);
-        const user = getCurrentUser();
-        const isMine = Boolean(user && incoming.userId === user.id);
-        renderChat(wasNearBottom || isMine);
       } else if (payload.eventType === "DELETE" && payload.old) {
+        recentlyDeletedIds.add(payload.old.id);
         state.messages = state.messages.filter((m) => m.id !== payload.old.id);
-        renderChat(false);
+        if (isChatSectionActive()) {
+          renderChat(false);
+        }
       } else if (payload.eventType === "UPDATE" && payload.new) {
-        const updated = normalizeMessageRow(payload.new);
-        state.messages = sortMessagesByTime(
-          state.messages.map((m) => (m.id === updated.id ? updated : m))
-        );
-        renderChat(false);
+        upsertSingleMessage(payload.new, { fromServer: true });
+        if (isChatSectionActive()) {
+          renderChat(false);
+        }
       } else {
         await fetchMessagesOnly();
       }
@@ -461,18 +486,14 @@ function subscribeRealtime() {
       await refreshFromSupabase();
       renderFameList();
     })
-    .subscribe((status) => {
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-        console.warn("Realtime переподключение:", status);
-      }
-    });
+    .subscribe();
 
   if (!chatPollTimer) {
     chatPollTimer = setInterval(() => {
       if (document.visibilityState === "visible" && isChatSectionActive()) {
         fetchMessagesOnly();
       }
-    }, 1500);
+    }, 4000);
   }
 }
 
@@ -550,7 +571,7 @@ function formatTimeOnly(isoStr) {
 function avatarHtml(src, nick, extraClass = "") {
   const safeNick = escapeHtml(nick || "?");
   if (src && isSafeUrl(src)) {
-    return `<img src="${escapeHtml(src)}" alt="${safeNick}" class="avatar ${extraClass}" />`;
+    return `<img src="${escapeHtml(src)}" alt="${safeNick}" loading="lazy" class="avatar ${extraClass}" />`;
   }
   const letter = safeNick[0].toUpperCase();
   return `<span class="avatar ${extraClass}">${letter}</span>`;
@@ -668,7 +689,7 @@ function renderFameList() {
       const accent = sanitizeHexColor(person.accentColor);
       const avatarBlock =
         person.avatar && isSafeUrl(person.avatar)
-          ? `<img src="${escapeHtml(person.avatar)}" alt="${safeNick}" class="fame-avatar" />`
+          ? `<img src="${escapeHtml(person.avatar)}" alt="${safeNick}" loading="lazy" class="fame-avatar" />`
           : `<div class="fame-avatar">${safeNick[0].toUpperCase()}</div>`;
 
       return `
@@ -775,7 +796,7 @@ document.getElementById("fameEditAvatarFile")?.addEventListener("change", async 
   const file = e.target.files[0];
   if (!file) return;
   try {
-    draftFameAvatarUrl = await compressImageToDataUrl(file, 450, 0.85);
+    draftFameAvatarUrl = await compressImageToDataUrl(file, 260, 0.78);
     document.getElementById("fameEditAvatarUrl").value = "";
   } catch {
     alert("Не удалось загрузить файл аватарки.");
@@ -819,7 +840,7 @@ document.getElementById("fameEditorForm")?.addEventListener("submit", async (e) 
 
   const { error } = await supabaseClient.from("fame_persons").upsert(rowPayload, { onConflict: "id" });
   if (error) {
-    alert("Ошибка сохранения карточки (проверь таблицу fame_persons в Supabase): " + error.message);
+    alert("Ошибка сохранения карточки: " + error.message);
     return;
   }
 
@@ -941,6 +962,7 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   if (!supabaseClient) return;
 
+  const submitBtn = document.getElementById("authSubmitBtn");
   const email = document.getElementById("authEmail").value.trim().toLowerCase();
   const password = document.getElementById("authPassword").value;
   const nick = document.getElementById("authNick").value.trim();
@@ -950,86 +972,102 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  if (isRegisterMode) {
-    const nickError = validateNick(nick);
-    if (nickError) {
-      alert(nickError);
-      return;
-    }
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.textContent = isRegisterMode ? "Создание..." : "Вход...";
+  }
 
-    const { data: existingEmail, error: checkEmailErr } = await supabaseClient
-      .from("profiles")
-      .select("id")
-      .eq("email", email)
-      .maybeSingle();
+  try {
+    if (isRegisterMode) {
+      const nickError = validateNick(nick);
+      if (nickError) {
+        alert(nickError);
+        return;
+      }
 
-    if (checkEmailErr) {
-      alert("Ошибка проверки аккаунта: " + checkEmailErr.message);
-      return;
-    }
-    if (existingEmail) {
-      alert("Такой email уже зарегистрирован.");
-      return;
-    }
+      const { data: existingEmail, error: checkEmailErr } = await supabaseClient
+        .from("profiles")
+        .select("id")
+        .eq("email", email)
+        .maybeSingle();
 
-    try {
+      if (checkEmailErr) {
+        alert("Ошибка проверки аккаунта: " + checkEmailErr.message);
+        return;
+      }
+      if (existingEmail) {
+        alert("Такой email уже зарегистрирован.");
+        return;
+      }
+
       if (await isNickTaken(nick)) {
         alert("Этот никнейм уже занят. Выбери другой.");
         return;
       }
-    } catch (checkNickErr) {
-      alert("Ошибка проверки никнейма: " + checkNickErr.message);
-      return;
+
+      const newRow = {
+        id: "u_" + Date.now(),
+        email,
+        password,
+        nick,
+        avatar: "",
+        banner: BANNER_PRESETS[0].css,
+        views: 0,
+        likes: [],
+        dislikes: [],
+        profile_comments: []
+      };
+
+      const { error: insertErr } = await supabaseClient.from("profiles").insert(newRow);
+      if (insertErr) {
+        alert("Ошибка регистрации: " + insertErr.message);
+        return;
+      }
+
+      state.users.push(normalizeUserRow(newRow));
+      state.currentUserId = newRow.id;
+      saveSessionUserId(newRow.id);
+      e.target.reset();
+      authModal.classList.remove("open");
+      await renderAll();
+    } else {
+      let matchedUser = state.users.find(
+        (u) => (u.email || "").toLowerCase() === email && u.password === password
+      );
+
+      if (!matchedUser) {
+        const { data: userRow, error: loginErr } = await supabaseClient
+          .from("profiles")
+          .select("*")
+          .eq("email", email)
+          .eq("password", password)
+          .maybeSingle();
+
+        if (loginErr) {
+          alert("Ошибка входа: " + loginErr.message);
+          return;
+        }
+        if (!userRow) {
+          alert("Неверный email или пароль.");
+          return;
+        }
+        matchedUser = normalizeUserRow(userRow);
+        const idx = state.users.findIndex((u) => u.id === matchedUser.id);
+        if (idx >= 0) state.users[idx] = matchedUser;
+        else state.users.push(matchedUser);
+      }
+
+      state.currentUserId = matchedUser.id;
+      saveSessionUserId(matchedUser.id);
+      e.target.reset();
+      authModal.classList.remove("open");
+      await renderAll();
     }
-
-    const newRow = {
-      id: "u_" + Date.now(),
-      email,
-      password,
-      nick,
-      avatar: "",
-      banner: BANNER_PRESETS[0].css,
-      views: 0,
-      likes: [],
-      dislikes: [],
-      profile_comments: []
-    };
-
-    const { error: insertErr } = await supabaseClient.from("profiles").insert(newRow);
-    if (insertErr) {
-      alert("Ошибка регистрации: " + insertErr.message);
-      return;
+  } finally {
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = isRegisterMode ? "Создать аккаунт" : "Войти";
     }
-
-    state.currentUserId = newRow.id;
-    saveSessionUserId(newRow.id);
-    e.target.reset();
-    authModal.classList.remove("open");
-    await refreshFromSupabase();
-    await renderAll();
-  } else {
-    const { data: userRow, error: loginErr } = await supabaseClient
-      .from("profiles")
-      .select("*")
-      .eq("email", email)
-      .eq("password", password)
-      .maybeSingle();
-
-    if (loginErr) {
-      alert("Ошибка входа: " + loginErr.message);
-      return;
-    }
-    if (!userRow) {
-      alert("Неверный email или пароль.");
-      return;
-    }
-
-    state.currentUserId = userRow.id;
-    saveSessionUserId(userRow.id);
-    e.target.reset();
-    authModal.classList.remove("open");
-    await refreshFromSupabase();
-    await renderAll();
   }
 });
 
@@ -1078,7 +1116,7 @@ function openProfileSettingsModal(user) {
 
 document.getElementById("closeProfileModal").addEventListener("click", () => profileModal.classList.remove("open"));
 
-function compressImageToDataUrl(file, maxWidth = 1100, quality = 0.82) {
+function compressImageToDataUrl(file, maxWidth = 800, quality = 0.75) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = reject;
@@ -1104,7 +1142,7 @@ document.getElementById("profileBannerFile").addEventListener("change", async (e
   const file = e.target.files[0];
   if (!file) return;
   try {
-    draftBannerValue = await compressImageToDataUrl(file, 1100, 0.82);
+    draftBannerValue = await compressImageToDataUrl(file, 900, 0.76);
     document.getElementById("profileBannerUrl").value = "";
     renderBannerPresets(draftBannerValue);
     updateBannerPreview();
@@ -1174,7 +1212,7 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
   }
 
   const nextPass = newPass || user.password;
-  const nextAvatar = avatarFile ? await compressImageToDataUrl(avatarFile, 300, 0.85) : user.avatar;
+  const nextAvatar = avatarFile ? await compressImageToDataUrl(avatarFile, 160, 0.78) : user.avatar;
   const nextBanner = bannerUrlInput ? bannerUrlInput : draftBannerValue;
 
   const { error: updProfileErr } = await supabaseClient
@@ -1192,43 +1230,16 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  await supabaseClient
-    .from("pastes")
-    .update({ author_nick: nextNick, author_avatar: nextAvatar })
-    .eq("user_id", user.id);
-
-  await supabaseClient
-    .from("messages")
-    .update({ author_nick: nextNick, author_avatar: nextAvatar })
-    .eq("user_id", user.id);
-
-  for (const p of state.pastes) {
-    if (Array.isArray(p.comments) && p.comments.some((c) => c.userId === user.id && !isAnonymousComment(c))) {
-      const updatedComments = p.comments.map((c) =>
-        c.userId === user.id && !isAnonymousComment(c)
-          ? { ...c, authorNick: nextNick, authorAvatar: nextAvatar }
-          : c
-      );
-      await supabaseClient.from("pastes").update({ comments: updatedComments }).eq("id", p.id);
-    }
-  }
-
-  for (const u of state.users) {
-    if (
-      Array.isArray(u.profileComments) &&
-      u.profileComments.some((c) => c.userId === user.id && !isAnonymousComment(c))
-    ) {
-      const updatedProfileComments = u.profileComments.map((c) =>
-        c.userId === user.id && !isAnonymousComment(c)
-          ? { ...c, authorNick: nextNick, authorAvatar: nextAvatar }
-          : c
-      );
-      await supabaseClient
-        .from("profiles")
-        .update({ profile_comments: updatedProfileComments })
-        .eq("id", u.id);
-    }
-  }
+  await Promise.all([
+    supabaseClient
+      .from("pastes")
+      .update({ author_nick: nextNick, author_avatar: nextAvatar })
+      .eq("user_id", user.id),
+    supabaseClient
+      .from("messages")
+      .update({ author_nick: nextNick, author_avatar: nextAvatar })
+      .eq("user_id", user.id)
+  ]);
 
   profileModal.classList.remove("open");
   await refreshFromSupabase();
@@ -1324,7 +1335,7 @@ async function deletePasteById(pasteId, redirectHome = false) {
     return;
   }
 
-  await refreshFromSupabase();
+  state.pastes = state.pastes.filter((p) => p.id !== pasteId);
   await renderAll();
 }
 
@@ -1337,12 +1348,6 @@ function getViewerIdentityKey() {
 
 function readViewTimestampsMap(storageKey) {
   try {
-    try {
-      sessionStorage.removeItem(storageKey);
-    } catch {
-      // Игнорируем ошибки хранилища
-    }
-
     const raw = localStorage.getItem(storageKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
@@ -1659,7 +1664,7 @@ function renderChat(scrollToBottom = false) {
 
       const mediaHtml =
         m.mediaUrl && isSafeUrl(m.mediaUrl)
-          ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" class="tg-msg-media" />`
+          ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" loading="lazy" class="tg-msg-media" />`
           : "";
 
       return `
@@ -1751,7 +1756,7 @@ document.getElementById("chatMediaFile")?.addEventListener("change", async (e) =
   const file = e.target.files[0];
   if (!file) return;
   try {
-    const compressed = await compressImageToDataUrl(file, 900, 0.8);
+    const compressed = await compressImageToDataUrl(file, 720, 0.74);
     setChatDraftMedia(compressed, file.name);
   } catch {
     alert("Не удалось обработать изображение.");
@@ -1786,6 +1791,7 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text && !chatDraftMediaUrl) return;
 
+  const nowIso = new Date().toISOString();
   const payload = {
     id: "m_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
     user_id: user.id,
@@ -1796,40 +1802,44 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
     reply_to: chatReplyTarget
   };
 
-  const { data: insertedRow, error } = await supabaseClient
-    .from("messages")
-    .insert(payload)
-    .select("*")
-    .single();
+  inflightMessageIds.add(payload.id);
+  recentlyDeletedIds.delete(payload.id);
 
-  if (error) {
-    alert("Ошибка отправки сообщения: " + error.message);
-    return;
-  }
+  upsertSingleMessage({ ...payload, created_at: nowIso }, { fromServer: false });
 
   input.value = "";
   const popup = document.getElementById("mentionPopup");
   if (popup) popup.style.display = "none";
   clearChatReply();
   clearChatDraftMedia();
+  renderChat(true);
+
+  if (realtimeChannel) {
+    realtimeChannel.send({
+      type: "broadcast",
+      event: "new-message",
+      payload: { ...payload, created_at: nowIso }
+    });
+  }
+
+  const { data: insertedRow, error } = await supabaseClient
+    .from("messages")
+    .insert(payload)
+    .select("*")
+    .single();
+
+  inflightMessageIds.delete(payload.id);
+
+  if (error) {
+    state.messages = state.messages.filter((m) => m.id !== payload.id);
+    renderChat(false);
+    alert("Ошибка отправки сообщения: " + error.message);
+    return;
+  }
 
   if (insertedRow) {
-    if (realtimeChannel) {
-      realtimeChannel.send({
-        type: "broadcast",
-        event: "new-message",
-        payload: insertedRow
-      });
-    }
-    const normalized = normalizeMessageRow(insertedRow);
-    const exists = state.messages.some((m) => m.id === normalized.id);
-    if (!exists) {
-      state.messages = sortMessagesByTime([...state.messages, normalized]).slice(-200);
-    }
-    renderChat(true);
-  } else {
-    await fetchMessagesOnly();
-    renderChat(true);
+    upsertSingleMessage(insertedRow, { fromServer: true });
+    renderChat(isChatNearBottom());
   }
 });
 
@@ -1891,16 +1901,12 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     const user = getCurrentUser();
     if (!user) return;
     const msgId = delBtn.dataset.deleteMsg;
-    const { error } = await supabaseClient
-      .from("messages")
-      .delete()
-      .eq("id", msgId)
-      .eq("user_id", user.id);
 
-    if (error) {
-      alert("Ошибка удаления сообщения: " + error.message);
-      return;
-    }
+    recentlyDeletedIds.add(msgId);
+    inflightMessageIds.delete(msgId);
+    state.messages = state.messages.filter((m) => m.id !== msgId);
+    renderChat(false);
+
     if (realtimeChannel) {
       realtimeChannel.send({
         type: "broadcast",
@@ -1908,8 +1914,18 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
         payload: { id: msgId }
       });
     }
-    state.messages = state.messages.filter((m) => m.id !== msgId);
-    renderChat(false);
+
+    const { error } = await supabaseClient
+      .from("messages")
+      .delete()
+      .eq("id", msgId)
+      .eq("user_id", user.id);
+
+    if (error) {
+      recentlyDeletedIds.delete(msgId);
+      alert("Ошибка удаления сообщения: " + error.message);
+      await fetchMessagesOnly();
+    }
     return;
   }
 
@@ -2261,8 +2277,8 @@ async function renderUserProfilePage() {
       return;
     }
 
+    freshTarget.profileComments = nextComments;
     input.value = "";
-    await refreshFromSupabase();
     await renderAll();
   });
 
@@ -2290,7 +2306,7 @@ async function renderUserProfilePage() {
         return;
       }
 
-      await refreshFromSupabase();
+      freshTarget.profileComments = nextComments;
       await renderAll();
     });
   });
@@ -2439,8 +2455,8 @@ async function renderSinglePastePage() {
       return;
     }
 
+    freshPaste.comments = nextComments;
     input.value = "";
-    await refreshFromSupabase();
     await renderAll();
   });
 
@@ -2468,7 +2484,7 @@ async function renderSinglePastePage() {
         return;
       }
 
-      await refreshFromSupabase();
+      freshPaste.comments = nextComments;
       await renderAll();
     });
   });
@@ -2476,7 +2492,9 @@ async function renderSinglePastePage() {
 
 async function renderAll() {
   renderHeader();
-  renderChat(false);
+  if (isChatSectionActive()) {
+    renderChat(false);
+  }
   renderUsersSearch();
   renderFameList();
   syncFooterVisibility();
