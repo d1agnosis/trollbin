@@ -370,7 +370,29 @@ function subscribeRealtime() {
   if (!supabaseClient || realtimeChannel) return;
 
   realtimeChannel = supabaseClient
-    .channel("trollbin-live-sync")
+    .channel("trollbin-live-sync", {
+      config: {
+        broadcast: { self: false }
+      }
+    })
+    .on("broadcast", { event: "new-message" }, ({ payload }) => {
+      if (!payload || !payload.id) return;
+      const incoming = normalizeMessageRow(payload);
+      const wasNearBottom = isChatNearBottom();
+      const idx = state.messages.findIndex((m) => m.id === incoming.id);
+      if (idx >= 0) {
+        state.messages[idx] = incoming;
+      } else {
+        state.messages.push(incoming);
+      }
+      state.messages = sortMessagesByTime(state.messages).slice(-200);
+      renderChat(wasNearBottom);
+    })
+    .on("broadcast", { event: "delete-message" }, ({ payload }) => {
+      if (!payload || !payload.id) return;
+      state.messages = state.messages.filter((m) => m.id !== payload.id);
+      renderChat(false);
+    })
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
       if (!openedPasteId) {
@@ -417,17 +439,16 @@ function subscribeRealtime() {
     })
     .subscribe((status) => {
       if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
-        console.warn("Realtime статус:", status);
+        console.warn("Realtime переподключение:", status);
       }
     });
 
-  // Страховочная автосинхронизация чата раз в 4 секунды, если WebSocket временно подвис
   if (!chatPollTimer) {
     chatPollTimer = setInterval(() => {
       if (document.visibilityState === "visible" && isChatSectionActive()) {
         fetchMessagesOnly();
       }
-    }, 4000);
+    }, 1500);
   }
 }
 
@@ -1735,7 +1756,6 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text && !chatDraftMediaUrl) return;
 
-  // created_at не задаём на клиенте — база сама ставит единое серверное время (DEFAULT now() + триггер)
   const payload = {
     id: "m_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
     user_id: user.id,
@@ -1764,6 +1784,13 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   clearChatDraftMedia();
 
   if (insertedRow) {
+    if (realtimeChannel) {
+      realtimeChannel.send({
+        type: "broadcast",
+        event: "new-message",
+        payload: insertedRow
+      });
+    }
     const normalized = normalizeMessageRow(insertedRow);
     const exists = state.messages.some((m) => m.id === normalized.id);
     if (!exists) {
@@ -1837,6 +1864,13 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     if (error) {
       alert("Ошибка удаления сообщения: " + error.message);
       return;
+    }
+    if (realtimeChannel) {
+      realtimeChannel.send({
+        type: "broadcast",
+        event: "delete-message",
+        payload: { id: msgId }
+      });
     }
     state.messages = state.messages.filter((m) => m.id !== msgId);
     renderChat(false);
