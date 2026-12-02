@@ -108,6 +108,7 @@ let chatDraftMediaUrl = "";
 const inflightMessageIds = new Set();
 const recentlyDeletedIds = new Set();
 const pendingViewLocks = new Set();
+let renderedMessageIds = new Set();
 
 const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
@@ -457,11 +458,14 @@ function subscribeRealtime() {
 
       if (payload.eventType === "INSERT" && payload.new) {
         inflightMessageIds.delete(payload.new.id);
-        const changed = upsertSingleMessage(payload.new, { fromServer: true });
-        if (changed && isChatSectionActive()) {
+        const alreadyInState = state.messages.some((m) => m.id === payload.new.id);
+        upsertSingleMessage(payload.new, { fromServer: true });
+        if (isChatSectionActive()) {
           const user = getCurrentUser();
           const isMine = Boolean(user && payload.new.user_id === user.id);
-          renderChat(wasNearBottom || isMine);
+          if (!alreadyInState || !isMine) {
+            renderChat(wasNearBottom || isMine);
+          }
         }
       } else if (payload.eventType === "DELETE" && payload.old) {
         recentlyDeletedIds.add(payload.old.id);
@@ -489,7 +493,7 @@ function subscribeRealtime() {
       if (document.visibilityState === "visible" && isChatSectionActive()) {
         fetchMessagesOnly();
       }
-    }, 5000);
+    }, 2000);
   }
 }
 
@@ -1591,6 +1595,56 @@ function clearChatDraftMedia() {
   if (wrap) wrap.style.display = "none";
 }
 
+function buildSingleChatMessageElement(m, user, readIds) {
+  const author = getUserById(m.userId, m.authorNick, m.authorAvatar);
+  const isOwn = Boolean(user && user.id === m.userId);
+  const canDelete = isOwn;
+  const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
+
+  const replyHtml = m.replyTo
+    ? `
+      <div class="tg-quote-box" data-scroll-to-msg="${escapeHtml(m.replyTo.id || "")}">
+        <div class="tg-quote-nick">${escapeHtml(m.replyTo.authorNick || "Сообщение")}</div>
+        <div class="tg-quote-text">${escapeHtml(m.replyTo.text || "Медиа")}</div>
+      </div>
+    `
+    : "";
+
+  const mediaHtml =
+    m.mediaUrl && isSafeUrl(m.mediaUrl)
+      ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" loading="lazy" class="tg-msg-media" />`
+      : "";
+
+  const row = document.createElement("div");
+  row.className = `tg-msg-row ${isOwn ? "own" : ""}`;
+  row.id = `chat-msg-${m.id}`;
+  row.dataset.msgId = m.id;
+  row.dataset.sig = `${m.text}|${m.mediaUrl}|${isMentioned ? 1 : 0}|${formatTimeOnly(m.createdAt)}`;
+
+  row.innerHTML = `
+    <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
+      ${avatarHtml(author.avatar, author.nick, "avatar-sm")}
+    </a>
+    <div class="tg-bubble ${isMentioned ? "mentioned" : ""}">
+      <div class="tg-bubble-top">
+        <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}</span>
+        <div class="tg-msg-actions">
+          <button type="button" class="reply-msg-btn" data-reply-msg="${escapeHtml(m.id)}" title="Ответить">↩</button>
+          ${canDelete ? `<button type="button" class="delete-msg-btn" data-delete-msg="${escapeHtml(m.id)}" title="Удалить">✕</button>` : ""}
+        </div>
+      </div>
+      ${replyHtml}
+      ${mediaHtml}
+      ${m.text ? `<div class="tg-msg-text">${formatChatTextWithMentions(m.text)}</div>` : ""}
+      <div class="tg-msg-meta">
+        <span>${escapeHtml(formatTimeOnly(m.createdAt))}</span>
+      </div>
+    </div>
+  `;
+
+  return row;
+}
+
 function renderChat(scrollToBottom = false) {
   const box = document.getElementById("chatMessages");
   const membersStat = document.getElementById("chatMembersStat");
@@ -1619,6 +1673,7 @@ function renderChat(scrollToBottom = false) {
 
   if (!state.loaded) {
     box.innerHTML = `<div class="hint" style="text-align:center; padding: 20px;">Загрузка сообщений...</div>`;
+    renderedMessageIds.clear();
     updateChatFloatingButtons();
     return;
   }
@@ -1635,59 +1690,44 @@ function renderChat(scrollToBottom = false) {
 
   if (visibleMessages.length === 0) {
     box.innerHTML = `<div class="hint" style="text-align:center; padding: 20px;">Сообщений пока нет. Напиши первым!</div>`;
+    renderedMessageIds.clear();
     updateChatFloatingButtons();
     return;
   }
 
+  if (!box.querySelector(".tg-msg-row")) {
+    box.innerHTML = "";
+    renderedMessageIds.clear();
+  }
+
   const readIds = getReadMentionIds();
+  const targetIds = new Set(visibleMessages.map((m) => m.id));
 
-  box.innerHTML = visibleMessages
-    .map((m) => {
-      const author = getUserById(m.userId, m.authorNick, m.authorAvatar);
-      const isOwn = Boolean(user && user.id === m.userId);
-      const canDelete = isOwn;
-      const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
+  box.querySelectorAll(".tg-msg-row[data-msg-id]").forEach((el) => {
+    if (!targetIds.has(el.dataset.msgId)) {
+      renderedMessageIds.delete(el.dataset.msgId);
+      el.remove();
+    }
+  });
 
-      const replyHtml = m.replyTo
-        ? `
-          <div class="tg-quote-box" data-scroll-to-msg="${escapeHtml(m.replyTo.id || "")}">
-            <div class="tg-quote-nick">${escapeHtml(m.replyTo.authorNick || "Сообщение")}</div>
-            <div class="tg-quote-text">${escapeHtml(m.replyTo.text || "Медиа")}</div>
-          </div>
-        `
-        : "";
+  let addedNew = false;
+  for (const m of visibleMessages) {
+    const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
+    const nextSig = `${m.text}|${m.mediaUrl}|${isMentioned ? 1 : 0}|${formatTimeOnly(m.createdAt)}`;
+    const existingEl = document.getElementById(`chat-msg-${m.id}`);
 
-      const mediaHtml =
-        m.mediaUrl && isSafeUrl(m.mediaUrl)
-          ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" loading="lazy" class="tg-msg-media" />`
-          : "";
+    if (!existingEl) {
+      const el = buildSingleChatMessageElement(m, user, readIds);
+      box.appendChild(el);
+      renderedMessageIds.add(m.id);
+      addedNew = true;
+    } else if (existingEl.dataset.sig !== nextSig) {
+      const freshEl = buildSingleChatMessageElement(m, user, readIds);
+      existingEl.replaceWith(freshEl);
+    }
+  }
 
-      return `
-        <div class="tg-msg-row ${isOwn ? "own" : ""}" id="chat-msg-${escapeHtml(m.id)}" data-msg-id="${escapeHtml(m.id)}">
-          <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
-            ${avatarHtml(author.avatar, author.nick, "avatar-sm")}
-          </a>
-          <div class="tg-bubble ${isMentioned ? "mentioned" : ""}">
-            <div class="tg-bubble-top">
-              <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}</span>
-              <div class="tg-msg-actions">
-                <button type="button" class="reply-msg-btn" data-reply-msg="${escapeHtml(m.id)}" title="Ответить">↩</button>
-                ${canDelete ? `<button type="button" class="delete-msg-btn" data-delete-msg="${escapeHtml(m.id)}" title="Удалить">✕</button>` : ""}
-              </div>
-            </div>
-            ${replyHtml}
-            ${mediaHtml}
-            ${m.text ? `<div class="tg-msg-text">${formatChatTextWithMentions(m.text)}</div>` : ""}
-            <div class="tg-msg-meta">
-              <span>${escapeHtml(formatTimeOnly(m.createdAt))}</span>
-            </div>
-          </div>
-        </div>
-      `;
-    })
-    .join("");
-
-  if (scrollToBottom) {
+  if (scrollToBottom || addedNew) {
     box.scrollTop = box.scrollHeight;
   }
 
