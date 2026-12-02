@@ -440,7 +440,27 @@ function subscribeRealtime() {
   if (!supabaseClient || realtimeChannel) return;
 
   realtimeChannel = supabaseClient
-    .channel("trollbin-live-sync")
+    .channel("trollbin-live-sync", {
+      config: {
+        broadcast: { self: false }
+      }
+    })
+    .on("broadcast", { event: "new_msg" }, ({ payload }) => {
+      if (!payload || !payload.id) return;
+      const wasNearBottom = isChatNearBottom();
+      const changed = upsertSingleMessage(payload, { fromServer: false });
+      if (changed && isChatSectionActive()) {
+        renderChat(wasNearBottom);
+      }
+    })
+    .on("broadcast", { event: "del_msg" }, ({ payload }) => {
+      if (!payload || !payload.id) return;
+      recentlyDeletedIds.add(payload.id);
+      state.messages = state.messages.filter((m) => m.id !== payload.id);
+      if (isChatSectionActive()) {
+        renderChat(false);
+      }
+    })
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
       if (!openedPasteId) {
@@ -463,8 +483,8 @@ function subscribeRealtime() {
         if (isChatSectionActive()) {
           const user = getCurrentUser();
           const isMine = Boolean(user && payload.new.user_id === user.id);
-          if (!alreadyInState || !isMine) {
-            renderChat(wasNearBottom || isMine);
+          if (!alreadyInState && !isMine) {
+            renderChat(wasNearBottom);
           }
         }
       } else if (payload.eventType === "DELETE" && payload.old) {
@@ -493,7 +513,7 @@ function subscribeRealtime() {
       if (document.visibilityState === "visible" && isChatSectionActive()) {
         fetchMessagesOnly();
       }
-    }, 2000);
+    }, 2500);
   }
 }
 
@@ -1837,10 +1857,12 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
     reply_to: chatReplyTarget
   };
 
+  const fullMsg = { ...payload, created_at: nowIso };
+
   inflightMessageIds.add(payload.id);
   recentlyDeletedIds.delete(payload.id);
 
-  upsertSingleMessage({ ...payload, created_at: nowIso }, { fromServer: false });
+  upsertSingleMessage(fullMsg, { fromServer: false });
 
   input.value = "";
   const popup = document.getElementById("mentionPopup");
@@ -1849,11 +1871,15 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   clearChatDraftMedia();
   renderChat(true);
 
-  const { data: insertedRow, error } = await supabaseClient
-    .from("messages")
-    .insert(payload)
-    .select("*")
-    .single();
+  if (realtimeChannel) {
+    realtimeChannel.send({
+      type: "broadcast",
+      event: "new_msg",
+      payload: fullMsg
+    });
+  }
+
+  const { error } = await supabaseClient.from("messages").insert(payload);
 
   inflightMessageIds.delete(payload.id);
 
@@ -1864,11 +1890,8 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
     return;
   }
 
-  if (insertedRow) {
-    upsertSingleMessage(insertedRow, { fromServer: true });
-    const currentItem = state.messages.find((m) => m.id === insertedRow.id);
-    if (currentItem) currentItem._confirmed = true;
-  }
+  const currentItem = state.messages.find((m) => m.id === payload.id);
+  if (currentItem) currentItem._confirmed = true;
 });
 
 document.getElementById("chatMessages")?.addEventListener("click", async (e) => {
@@ -1934,6 +1957,14 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     inflightMessageIds.delete(msgId);
     state.messages = state.messages.filter((m) => m.id !== msgId);
     renderChat(false);
+
+    if (realtimeChannel) {
+      realtimeChannel.send({
+        type: "broadcast",
+        event: "del_msg",
+        payload: { id: msgId }
+      });
+    }
 
     const { error } = await supabaseClient
       .from("messages")
