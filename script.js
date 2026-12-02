@@ -45,7 +45,7 @@ const ICON_LIKE_SVG = `
 const ICON_DISLIKE_SVG = `
   <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M17 14V2"></path>
-    <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z"></path>
+    <path d="M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l-2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 2a3.13 3.13 0 0 1-3-3.88Z"></path>
   </svg>
 `;
 
@@ -134,6 +134,44 @@ function isOwnerUser() {
   const user = getCurrentUser();
   if (!user) return false;
   return (user.nick || "").trim().toLowerCase() === OWNER_NICK.toLowerCase();
+}
+
+function validateNick(nick) {
+  const trimmed = (nick || "").trim();
+  if (trimmed.length < 4) {
+    return "Никнейм должен содержать минимум 4 символа.";
+  }
+  if (!/^[a-zA-Z0-9_.-]+$/.test(trimmed)) {
+    return "Никнейм можно писать только на английском (латинские буквы a-z, цифры, _, ., -).";
+  }
+  if (trimmed.toLowerCase() === "anonymous") {
+    return "Этот никнейм зарезервирован.";
+  }
+  return null;
+}
+
+async function isNickTaken(nick, excludeUserId = null) {
+  const normalized = nick.trim().toLowerCase();
+  if (!normalized) return true;
+
+  if (
+    state.users.some(
+      (u) => u.id !== excludeUserId && (u.nick || "").trim().toLowerCase() === normalized
+    )
+  ) {
+    return true;
+  }
+
+  let query = supabaseClient.from("profiles").select("id").ilike("nick", nick.trim());
+  if (excludeUserId) {
+    query = query.neq("id", excludeUserId);
+  }
+
+  const { data, error } = await query.limit(1);
+  if (error) {
+    throw error;
+  }
+  return Array.isArray(data) && data.length > 0;
 }
 
 function sanitizeHexColor(color) {
@@ -774,7 +812,7 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
 
   const email = document.getElementById("authEmail").value.trim().toLowerCase();
   const password = document.getElementById("authPassword").value;
-  const nick = document.getElementById("authNick").value.trim() || email.split("@")[0];
+  const nick = document.getElementById("authNick").value.trim();
 
   if (password.length < 8) {
     alert("Пароль должен быть не менее 8 символов.");
@@ -782,18 +820,34 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
   }
 
   if (isRegisterMode) {
-    const { data: existing, error: checkErr } = await supabaseClient
+    const nickError = validateNick(nick);
+    if (nickError) {
+      alert(nickError);
+      return;
+    }
+
+    const { data: existingEmail, error: checkEmailErr } = await supabaseClient
       .from("profiles")
       .select("id")
       .eq("email", email)
       .maybeSingle();
 
-    if (checkErr) {
-      alert("Ошибка проверки аккаунта: " + checkErr.message);
+    if (checkEmailErr) {
+      alert("Ошибка проверки аккаунта: " + checkEmailErr.message);
       return;
     }
-    if (existing) {
+    if (existingEmail) {
       alert("Такой email уже зарегистрирован.");
+      return;
+    }
+
+    try {
+      if (await isNickTaken(nick)) {
+        alert("Этот никнейм уже занят. Выбери другой.");
+        return;
+      }
+    } catch (checkNickErr) {
+      alert("Ошибка проверки никнейма: " + checkNickErr.message);
       return;
     }
 
@@ -958,6 +1012,26 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
   const bannerUrlInput = document.getElementById("profileBannerUrl").value.trim();
   const avatarFile = document.getElementById("profileAvatarFile").files[0];
 
+  const nextNick = newNick || user.nick;
+
+  const nickError = validateNick(nextNick);
+  if (nickError) {
+    alert(nickError);
+    return;
+  }
+
+  if (nextNick.toLowerCase() !== (user.nick || "").trim().toLowerCase()) {
+    try {
+      if (await isNickTaken(nextNick, user.id)) {
+        alert("Этот никнейм уже занят другим пользователем.");
+        return;
+      }
+    } catch (checkNickErr) {
+      alert("Ошибка проверки никнейма: " + checkNickErr.message);
+      return;
+    }
+  }
+
   if (newPass && newPass.length < 8) {
     alert("Новый пароль должен содержать минимум 8 символов.");
     return;
@@ -968,7 +1042,6 @@ document.getElementById("profileForm").addEventListener("submit", async (e) => {
     return;
   }
 
-  const nextNick = newNick || user.nick;
   const nextPass = newPass || user.password;
   const nextAvatar = avatarFile ? await compressImageToDataUrl(avatarFile, 300, 0.85) : user.avatar;
   const nextBanner = bannerUrlInput ? bannerUrlInput : draftBannerValue;
@@ -1247,9 +1320,10 @@ function renderUsersSearch() {
     return;
   }
 
-  const filtered = state.users.filter((u) =>
-    (u.nick || "").toLowerCase().includes(query) ||
-    (u.id || "").toLowerCase().includes(query)
+  const filtered = state.users.filter(
+    (u) =>
+      (u.nick || "").toLowerCase().includes(query) ||
+      (u.id || "").toLowerCase().includes(query)
   );
 
   if (counter) {
