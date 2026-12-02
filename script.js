@@ -5,7 +5,7 @@ const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
 const VIEW_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
-// Ник или ID владельца, которому доступно добавление и редактирование Fame List
+// Ник или ID владельца, которому доступно добавление и редактирование Fame List, а также удаление любых паст
 const OWNER_NICK = "d1agnoz";
 
 const FAME_COLOR_PRESETS = [
@@ -1100,12 +1100,17 @@ async function deletePasteById(pasteId, redirectHome = false) {
   }
 
   const paste = state.pastes.find((p) => p.id === pasteId);
-  if (!paste || paste.userId !== user.id) {
-    alert("Удалять пасту может только её автор.");
+  const isOwner = isOwnerUser();
+  if (!paste || (paste.userId !== user.id && !isOwner)) {
+    alert("Удалять пасту может только её автор или владелец.");
     return;
   }
 
-  const { error } = await supabaseClient.from("pastes").delete().eq("id", pasteId).eq("user_id", user.id);
+  const deleteQuery = isOwner
+    ? supabaseClient.from("pastes").delete().eq("id", pasteId)
+    : supabaseClient.from("pastes").delete().eq("id", pasteId).eq("user_id", user.id);
+
+  const { error } = await deleteQuery;
   if (error) {
     alert("Ошибка удаления пасты: " + error.message);
     return;
@@ -1718,6 +1723,7 @@ function renderPastes() {
   document.getElementById("homeHeroBlock").style.display = "block";
   const query = document.getElementById("searchInput").value.trim().toLowerCase();
   const user = getCurrentUser();
+  const isOwner = isOwnerUser();
   const list = document.getElementById("pastesContainer");
 
   if (!state.loaded) {
@@ -1744,7 +1750,7 @@ function renderPastes() {
   document.getElementById("pasteCounter").textContent = `Паст: ${filtered.length} (всего: ${state.pastes.length})`;
 
   list.innerHTML = filtered.map((p) => {
-    const canDelete = Boolean(user && user.id === p.userId);
+    const canDelete = Boolean(user && (user.id === p.userId || isOwner));
     const anon = isAnonymousPaste(p);
     const authorProfile = getUserById(p.userId, p.authorNick, p.authorAvatar);
     const authorBlock = anon
@@ -1782,6 +1788,7 @@ async function renderUserProfilePage() {
   }
 
   const currentUser = getCurrentUser();
+  const isOwner = isOwnerUser();
   const targetUser = state.users.find((u) => u.id === openedUserId);
 
   if (!targetUser) {
@@ -1831,11 +1838,15 @@ async function renderUserProfilePage() {
 
   const userPastesHtml = userPastes.map((p) => {
     const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
+    const canDeletePaste = Boolean(currentUser && (currentUser.id === p.userId || isOwner));
     return `
       <article class="card paste-card" data-paste-id="${escapeHtml(p.id)}">
         <div class="card-top">
           <span class="hint">${escapeHtml(formatDate(p.createdAt))}</span>
-          <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;" title="Комментарии">${ICON_COMMENT_SVG}<span>${commentsCount}</span></span>
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;" title="Комментарии">${ICON_COMMENT_SVG}<span>${commentsCount}</span></span>
+            ${canDeletePaste ? `<button type="button" class="delete-paste-btn" data-delete-paste-id="${escapeHtml(p.id)}">Удалить</button>` : ""}
+          </div>
         </div>
         <h3 class="card-title">${escapeHtml(p.title)}</h3>
       </article>
@@ -2043,6 +2054,7 @@ async function renderSinglePastePage() {
 
   const paste = state.pastes.find((p) => p.id === openedPasteId);
   const user = getCurrentUser();
+  const isOwner = isOwnerUser();
 
   if (!paste) {
     document.title = "Паста не найдена // TROLLBIN";
@@ -2066,7 +2078,7 @@ async function renderSinglePastePage() {
     ? anonymousAuthorHtml("avatar-sm")
     : userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm");
   document.title = `${paste.title} // TROLLBIN`;
-  const canDeletePaste = Boolean(user && user.id === paste.userId);
+  const canDeletePaste = Boolean(user && (user.id === paste.userId || isOwner));
 
   const commentsHtml = (paste.comments || []).map((c) => {
     const canDeleteComment = Boolean(user && c.userId && user.id === c.userId);
