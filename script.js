@@ -5,6 +5,9 @@ const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
 const VIEW_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
+// Единый часовой пояс для всех пользователей сайта (одинаковое время у каждого)
+const DISPLAY_TIME_ZONE = "Europe/Amsterdam";
+
 // Ник или ID владельца, которому доступно добавление и редактирование Fame List, а также удаление любых паст
 const OWNER_NICK = "d1agnoz";
 
@@ -99,6 +102,7 @@ let profileCommentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let draftFameAvatarUrl = "";
 let realtimeChannel = null;
+let chatPollTimer = null;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
@@ -260,9 +264,22 @@ function normalizeFameRow(row) {
 }
 
 function sortMessagesByTime(list) {
-  return [...list].sort(
-    (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
-  );
+  return [...list].sort((a, b) => {
+    const diff = new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+    if (diff !== 0) return diff;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  });
+}
+
+function isChatSectionActive() {
+  const chatSection = document.getElementById("sec-chat");
+  return Boolean(chatSection && chatSection.classList.contains("active"));
+}
+
+function isChatNearBottom() {
+  const box = document.getElementById("chatMessages");
+  if (!box) return true;
+  return box.scrollHeight - box.scrollTop - box.clientHeight < 140;
 }
 
 function isMobileViewport() {
@@ -273,13 +290,31 @@ function syncFooterVisibility() {
   const pageFooter = document.querySelector("footer, .footer");
   if (!pageFooter) return;
 
-  const chatSection = document.getElementById("sec-chat");
-  const isChatActive = Boolean(chatSection && chatSection.classList.contains("active"));
-
-  if (isChatActive || isMobileViewport()) {
+  if (isChatSectionActive() || isMobileViewport()) {
     pageFooter.style.setProperty("display", "none", "important");
   } else {
     pageFooter.style.removeProperty("display");
+  }
+}
+
+async function fetchMessagesOnly() {
+  if (!supabaseClient) return;
+  const { data, error } = await supabaseClient
+    .from("messages")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(200);
+
+  if (error || !Array.isArray(data)) return;
+
+  const nextSorted = sortMessagesByTime(data.map(normalizeMessageRow));
+  const prevSig = state.messages.map((m) => `${m.id}:${m.createdAt}`).join("|");
+  const nextSig = nextSorted.map((m) => `${m.id}:${m.createdAt}`).join("|");
+
+  if (prevSig !== nextSig) {
+    const wasNearBottom = isChatNearBottom();
+    state.messages = nextSorted;
+    renderChat(wasNearBottom);
   }
 }
 
@@ -348,19 +383,52 @@ function subscribeRealtime() {
         await renderAll();
       }
     })
-    .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async () => {
-      await refreshFromSupabase();
-      renderChat(true);
+    .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async (payload) => {
+      const wasNearBottom = isChatNearBottom();
+
+      if (payload.eventType === "INSERT" && payload.new) {
+        const incoming = normalizeMessageRow(payload.new);
+        const idx = state.messages.findIndex((m) => m.id === incoming.id);
+        if (idx >= 0) {
+          state.messages[idx] = incoming;
+        } else {
+          state.messages.push(incoming);
+        }
+        state.messages = sortMessagesByTime(state.messages).slice(-200);
+        const user = getCurrentUser();
+        const isMine = Boolean(user && incoming.userId === user.id);
+        renderChat(wasNearBottom || isMine);
+      } else if (payload.eventType === "DELETE" && payload.old) {
+        state.messages = state.messages.filter((m) => m.id !== payload.old.id);
+        renderChat(false);
+      } else if (payload.eventType === "UPDATE" && payload.new) {
+        const updated = normalizeMessageRow(payload.new);
+        state.messages = sortMessagesByTime(
+          state.messages.map((m) => (m.id === updated.id ? updated : m))
+        );
+        renderChat(false);
+      } else {
+        await fetchMessagesOnly();
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "fame_persons" }, async () => {
       await refreshFromSupabase();
       renderFameList();
     })
     .subscribe((status) => {
-      if (status === "CHANNEL_ERROR") {
-        console.warn("Realtime канал недоступен — используется загрузка по запросу.");
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        console.warn("Realtime статус:", status);
       }
     });
+
+  // Страховочная автосинхронизация чата раз в 4 секунды, если WebSocket временно подвис
+  if (!chatPollTimer) {
+    chatPollTimer = setInterval(() => {
+      if (document.visibilityState === "visible" && isChatSectionActive()) {
+        fetchMessagesOnly();
+      }
+    }, 4000);
+  }
 }
 
 function getCurrentUser() {
@@ -418,7 +486,8 @@ function formatDate(isoStr) {
     month: "2-digit",
     year: "numeric",
     hour: "2-digit",
-    minute: "2-digit"
+    minute: "2-digit",
+    timeZone: DISPLAY_TIME_ZONE
   });
 }
 
@@ -428,7 +497,8 @@ function formatTimeOnly(isoStr) {
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleTimeString("ru-RU", {
     hour: "2-digit",
-    minute: "2-digit"
+    minute: "2-digit",
+    timeZone: DISPLAY_TIME_ZONE
   });
 }
 
@@ -499,7 +569,7 @@ function openPasteInNewTab(pasteId) {
   }
 }
 
-// ===== FAME LIST (ТОЛЬКО ВЛАДЕЛЕЦ ДОБАВЛЯЕТ/КАСТОМИЗИРУЕТ, БЕЗ ПОИСКА) =====
+// ===== FAME LIST =====
 function renderFameColorSwatches(selectedColor) {
   const wrap = document.getElementById("fameColorSwatches");
   if (!wrap) return;
@@ -772,7 +842,7 @@ document.getElementById("closeDrawerBtn").addEventListener("click", closeDrawer)
 backdrop.addEventListener("click", closeDrawer);
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
+  btn.addEventListener("click", async () => {
     if (openedPasteId || openedUserId) {
       window.location.href = "index.html";
       return;
@@ -788,6 +858,8 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     syncFooterVisibility();
     closeDrawer();
     if (target === "chat") {
+      renderChat(true);
+      await fetchMessagesOnly();
       renderChat(true);
     } else if (target === "users") {
       renderUsersSearch();
@@ -1150,7 +1222,6 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
     user_id: user.id,
     author_nick: isAnonymous ? "Anonymous" : user.nick,
     author_avatar: isAnonymous ? "" : user.avatar,
-    created_at: new Date().toISOString(),
     title,
     img,
     content,
@@ -1664,18 +1735,23 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text && !chatDraftMediaUrl) return;
 
+  // created_at не задаём на клиенте — база сама ставит единое серверное время (DEFAULT now() + триггер)
   const payload = {
-    id: "m_" + Date.now(),
+    id: "m_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
     user_id: user.id,
     author_nick: user.nick,
     author_avatar: user.avatar,
     text,
     media_url: chatDraftMediaUrl || "",
-    reply_to: chatReplyTarget,
-    created_at: new Date().toISOString()
+    reply_to: chatReplyTarget
   };
 
-  const { error } = await supabaseClient.from("messages").insert(payload);
+  const { data: insertedRow, error } = await supabaseClient
+    .from("messages")
+    .insert(payload)
+    .select("*")
+    .single();
+
   if (error) {
     alert("Ошибка отправки сообщения: " + error.message);
     return;
@@ -1687,8 +1763,17 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   clearChatReply();
   clearChatDraftMedia();
 
-  await refreshFromSupabase();
-  renderChat(true);
+  if (insertedRow) {
+    const normalized = normalizeMessageRow(insertedRow);
+    const exists = state.messages.some((m) => m.id === normalized.id);
+    if (!exists) {
+      state.messages = sortMessagesByTime([...state.messages, normalized]).slice(-200);
+    }
+    renderChat(true);
+  } else {
+    await fetchMessagesOnly();
+    renderChat(true);
+  }
 });
 
 document.getElementById("chatMessages")?.addEventListener("click", async (e) => {
@@ -1753,7 +1838,7 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
       alert("Ошибка удаления сообщения: " + error.message);
       return;
     }
-    await refreshFromSupabase();
+    state.messages = state.messages.filter((m) => m.id !== msgId);
     renderChat(false);
     return;
   }
