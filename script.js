@@ -260,7 +260,9 @@ function normalizeFameRow(row) {
 }
 
 function sortMessagesByTime(list) {
-  return [...list];
+  return [...list].sort(
+    (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+  );
 }
 
 function isMobileViewport() {
@@ -290,7 +292,11 @@ async function refreshFromSupabase() {
   const [usersRes, pastesRes, messagesRes, fameRes] = await Promise.all([
     supabaseClient.from("profiles").select("*"),
     supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
-    supabaseClient.from("messages").select("*").limit(200),
+    supabaseClient
+      .from("messages")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200),
     supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true })
   ]);
 
@@ -383,6 +389,14 @@ function escapeHtml(str) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
+}
+
+function linkifyText(rawText) {
+  const escaped = escapeHtml(rawText);
+  return escaped.replace(
+    /(https?:\/\/[^\s<>"']+)/g,
+    '<a href="$1" target="_blank" rel="noopener noreferrer" class="paste-link" style="color: #ff4d4d; text-decoration: underline; word-break: break-all;">$1</a>'
+  );
 }
 
 function isSafeUrl(url) {
@@ -589,7 +603,7 @@ function openFameModal(fameId) {
         <div class="hint" style="color: color-mix(in srgb, ${accent} 65%, #cccccc);">${escapeHtml(person.shortDesc)}</div>
       </div>
     </div>
-    <p class="fame-modal-fulltext">${escapeHtml(person.fullDesc || person.shortDesc)}</p>
+    <p class="fame-modal-fulltext">${linkifyText(person.fullDesc || person.shortDesc)}</p>
   `;
 
   modal.classList.add("open");
@@ -1905,7 +1919,7 @@ async function renderUserProfilePage() {
           </div>
           ${canDeleteComment ? `<button type="button" class="delete-profile-comment-btn" data-comment-id="${escapeHtml(c.id)}">Удалить</button>` : ""}
         </div>
-        <div>${escapeHtml(c.text)}</div>
+        <div>${linkifyText(c.text)}</div>
       </div>
     `;
   }).join("");
@@ -2166,7 +2180,7 @@ async function renderSinglePastePage() {
           </div>
           ${canDeleteComment ? `<button type="button" class="delete-comment-btn" data-comment-id="${escapeHtml(c.id)}">Удалить</button>` : ""}
         </div>
-        <div>${escapeHtml(c.text)}</div>
+        <div>${linkifyText(c.text)}</div>
       </div>
     `;
   }).join("");
@@ -2187,7 +2201,7 @@ async function renderSinglePastePage() {
 
       <h2 class="card-title">${escapeHtml(paste.title)}</h2>
       ${paste.img && isSafeUrl(paste.img) ? `<img src="${escapeHtml(paste.img)}" alt="${escapeHtml(paste.title)}" class="card-img" />` : ""}
-      <p class="card-text">${escapeHtml(paste.content)}</p>
+      <p class="card-text">${linkifyText(paste.content)}</p>
 
       <div class="reactions-bar">
         <span class="hint views-stat">${ICON_EYE_SVG}<span>Просмотров: ${paste.views}</span></span>
