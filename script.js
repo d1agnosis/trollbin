@@ -3,6 +3,7 @@ const SUPABASE_ANON_KEY = "sb_publishable_-Ozh_iqj07nBAoBYJoaeuA_PoRevKB4";
 const SESSION_USER_KEY = "trollbin_session_user_v1";
 const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
 const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
+const READ_MENTIONS_KEY = "trollbin_read_mentions_v1";
 const VIEW_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 // Единый часовой пояс для всех пользователей сайта (одинаковое время у каждого)
@@ -106,7 +107,7 @@ let chatPollTimer = null;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
-let mentionJumpIndex = -1;
+let mentionJumpIndex = 0;
 
 const pendingViewLocks = new Set();
 
@@ -129,6 +130,29 @@ function saveSessionUserId(userId) {
     } else {
       localStorage.removeItem(SESSION_USER_KEY);
     }
+  } catch {
+    // Игнорируем ошибки хранилища
+  }
+}
+
+function getReadMentionIds() {
+  try {
+    const raw = localStorage.getItem(READ_MENTIONS_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function markMentionAsRead(msgId) {
+  if (!msgId) return;
+  const readSet = getReadMentionIds();
+  if (readSet.has(msgId)) return;
+  readSet.add(msgId);
+  try {
+    localStorage.setItem(READ_MENTIONS_KEY, JSON.stringify([...readSet]));
   } catch {
     // Игнорируем ошибки хранилища
   }
@@ -1501,15 +1525,19 @@ function updateChatFloatingButtons() {
 
   if (mentionBtn) {
     const user = getCurrentUser();
-    const mentions = user ? state.messages.filter((m) => isMessageForCurrentUser(m, user)) : [];
-    if (mentions.length > 0) {
+    const readIds = getReadMentionIds();
+    const unreadMentions = user
+      ? state.messages.filter((m) => isMessageForCurrentUser(m, user) && !readIds.has(m.id))
+      : [];
+
+    if (unreadMentions.length > 0) {
       mentionBtn.style.display = "flex";
-      mentionBtn.innerHTML = `<span>@</span><span>${mentions.length}</span>`;
-      mentionBtn.title = `Упоминаний и ответов вам: ${mentions.length}`;
+      mentionBtn.innerHTML = `<span>@</span><span>${unreadMentions.length}</span>`;
+      mentionBtn.title = `Непрочитанных упоминаний: ${unreadMentions.length}`;
     } else {
       mentionBtn.style.display = "none";
       mentionBtn.innerHTML = "@";
-      mentionJumpIndex = -1;
+      mentionJumpIndex = 0;
     }
   }
 }
@@ -1611,12 +1639,14 @@ function renderChat(scrollToBottom = false) {
     return;
   }
 
+  const readIds = getReadMentionIds();
+
   box.innerHTML = visibleMessages
     .map((m) => {
       const author = getUserById(m.userId, m.authorNick, m.authorAvatar);
       const isOwn = Boolean(user && user.id === m.userId);
       const canDelete = isOwn;
-      const isMentioned = isMessageForCurrentUser(m, user);
+      const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
 
       const replyHtml = m.replyTo
         ? `
@@ -1804,6 +1834,12 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
 });
 
 document.getElementById("chatMessages")?.addEventListener("click", async (e) => {
+  const msgRow = e.target.closest(".tg-msg-row[data-msg-id]");
+  if (msgRow) {
+    markMentionAsRead(msgRow.dataset.msgId);
+    updateChatFloatingButtons();
+  }
+
   const userLink = e.target.closest(".user-trigger");
   if (userLink) {
     e.preventDefault();
@@ -1893,15 +1929,26 @@ document.getElementById("scrollChatBottomBtn")?.addEventListener("click", () => 
 document.getElementById("jumpMentionBtn")?.addEventListener("click", () => {
   const user = getCurrentUser();
   if (!user) return;
-  const mentions = sortMessagesByTime(state.messages).filter((m) => isMessageForCurrentUser(m, user));
-  if (mentions.length === 0) return;
+  const readIds = getReadMentionIds();
+  const unreadMentions = sortMessagesByTime(state.messages).filter(
+    (m) => isMessageForCurrentUser(m, user) && !readIds.has(m.id)
+  );
+  if (unreadMentions.length === 0) {
+    updateChatFloatingButtons();
+    return;
+  }
 
-  mentionJumpIndex = (mentionJumpIndex + 1) % mentions.length;
-  const targetMsg = mentions[mentionJumpIndex];
+  const targetMsg = unreadMentions[0];
+  markMentionAsRead(targetMsg.id);
+
   const targetEl = document.getElementById("chat-msg-" + targetMsg.id);
   if (targetEl) {
     targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
+    const bubble = targetEl.querySelector(".tg-bubble");
+    if (bubble) bubble.classList.remove("mentioned");
   }
+
+  updateChatFloatingButtons();
 });
 
 // Рендер шапки
