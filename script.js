@@ -104,9 +104,7 @@ let chatPollTimer = null;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
-let mentionJumpIndex = 0;
 
-// ID сообщений, которые сейчас отправляются или удаляются локально
 const inflightMessageIds = new Set();
 const recentlyDeletedIds = new Set();
 const pendingViewLocks = new Set();
@@ -295,8 +293,6 @@ function sortMessagesByTime(list) {
   });
 }
 
-// Безопасное слияние серверного списка сообщений с текущим состоянием:
-// не затирает сообщения, которые сейчас отправляются, и не возвращает удалённые
 function mergeMessagesSafely(serverRows) {
   const map = new Map();
 
@@ -310,7 +306,15 @@ function mergeMessagesSafely(serverRows) {
   for (const row of serverRows) {
     const normalized = normalizeMessageRow(row);
     if (recentlyDeletedIds.has(normalized.id)) continue;
-    map.set(normalized.id, normalized);
+    const prev = state.messages.find((item) => item.id === normalized.id);
+    const keepLocalTime =
+      prev &&
+      Math.abs(new Date(prev.createdAt || 0).getTime() - new Date(normalized.createdAt || 0).getTime()) < 5000;
+    map.set(normalized.id, {
+      ...normalized,
+      createdAt: keepLocalTime ? prev.createdAt : normalized.createdAt,
+      _confirmed: true
+    });
   }
 
   return sortMessagesByTime([...map.values()]).slice(-150);
@@ -321,13 +325,21 @@ function upsertSingleMessage(rowOrMsg, { fromServer = false } = {}) {
   if (!incoming || !incoming.id || recentlyDeletedIds.has(incoming.id)) return false;
 
   const existing = state.messages.find((m) => m.id === incoming.id);
-  // Если сообщение уже подтверждено сервером, не затираем его более ранним локальным черновиком
   if (existing && existing._confirmed && !fromServer) {
     return false;
   }
 
+  const keepLocalTime =
+    existing &&
+    fromServer &&
+    Math.abs(new Date(existing.createdAt || 0).getTime() - new Date(incoming.createdAt || 0).getTime()) < 5000;
+
   const nextMap = new Map(state.messages.map((m) => [m.id, m]));
-  nextMap.set(incoming.id, { ...incoming, _confirmed: fromServer || existing?._confirmed || false });
+  nextMap.set(incoming.id, {
+    ...incoming,
+    createdAt: keepLocalTime ? existing.createdAt : incoming.createdAt,
+    _confirmed: fromServer || existing?._confirmed || false
+  });
   state.messages = sortMessagesByTime([...nextMap.values()]).slice(-150);
   return true;
 }
@@ -368,9 +380,9 @@ async function fetchMessagesOnly() {
 
   if (error || !Array.isArray(data)) return;
 
-  const prevSig = state.messages.map((m) => m.id).join("|");
+  const prevSig = state.messages.map((m) => `${m.id}:${m.text}`).join("|");
   const nextMerged = mergeMessagesSafely(data);
-  const nextSig = nextMerged.map((m) => m.id).join("|");
+  const nextSig = nextMerged.map((m) => `${m.id}:${m.text}`).join("|");
 
   state.messages = nextMerged;
   if (prevSig !== nextSig && isChatSectionActive()) {
@@ -412,9 +424,12 @@ async function refreshFromSupabase() {
       fameRes.data.length > 0 ? fameRes.data.map(normalizeFameRow) : [...DEFAULT_FAME_PERSONS];
   }
 
-  if (state.currentUserId && !state.users.some((u) => u.id === state.currentUserId)) {
-    state.currentUserId = null;
-    saveSessionUserId(null);
+  if (!usersRes.error && Array.isArray(usersRes.data) && state.currentUserId) {
+    const exists = state.users.some((u) => u.id === state.currentUserId);
+    if (!exists) {
+      state.currentUserId = null;
+      saveSessionUserId(null);
+    }
   }
 
   state.loaded = true;
@@ -424,26 +439,7 @@ function subscribeRealtime() {
   if (!supabaseClient || realtimeChannel) return;
 
   realtimeChannel = supabaseClient
-    .channel("trollbin-live-sync", {
-      config: {
-        broadcast: { self: false }
-      }
-    })
-    .on("broadcast", { event: "new-message" }, ({ payload }) => {
-      if (!payload || !payload.id) return;
-      const wasNearBottom = isChatNearBottom();
-      if (upsertSingleMessage(payload, { fromServer: false }) && isChatSectionActive()) {
-        renderChat(wasNearBottom);
-      }
-    })
-    .on("broadcast", { event: "delete-message" }, ({ payload }) => {
-      if (!payload || !payload.id) return;
-      recentlyDeletedIds.add(payload.id);
-      state.messages = state.messages.filter((m) => m.id !== payload.id);
-      if (isChatSectionActive()) {
-        renderChat(false);
-      }
-    })
+    .channel("trollbin-live-sync")
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
       if (!openedPasteId) {
@@ -493,7 +489,7 @@ function subscribeRealtime() {
       if (document.visibilityState === "visible" && isChatSectionActive()) {
         fetchMessagesOnly();
       }
-    }, 4000);
+    }, 5000);
   }
 }
 
@@ -1542,7 +1538,6 @@ function updateChatFloatingButtons() {
     } else {
       mentionBtn.style.display = "none";
       mentionBtn.innerHTML = "@";
-      mentionJumpIndex = 0;
     }
   }
 }
@@ -1814,14 +1809,6 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   clearChatDraftMedia();
   renderChat(true);
 
-  if (realtimeChannel) {
-    realtimeChannel.send({
-      type: "broadcast",
-      event: "new-message",
-      payload: { ...payload, created_at: nowIso }
-    });
-  }
-
   const { data: insertedRow, error } = await supabaseClient
     .from("messages")
     .insert(payload)
@@ -1906,14 +1893,6 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     inflightMessageIds.delete(msgId);
     state.messages = state.messages.filter((m) => m.id !== msgId);
     renderChat(false);
-
-    if (realtimeChannel) {
-      realtimeChannel.send({
-        type: "broadcast",
-        event: "delete-message",
-        payload: { id: msgId }
-      });
-    }
 
     const { error } = await supabaseClient
       .from("messages")
@@ -2554,7 +2533,6 @@ async function initApp() {
     return;
   }
 
-  await renderAll();
   await refreshFromSupabase();
   await renderAll();
   subscribeRealtime();
