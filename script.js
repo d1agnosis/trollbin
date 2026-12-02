@@ -309,7 +309,7 @@ function mergeMessagesSafely(serverRows) {
     const prev = state.messages.find((item) => item.id === normalized.id);
     const keepLocalTime =
       prev &&
-      Math.abs(new Date(prev.createdAt || 0).getTime() - new Date(normalized.createdAt || 0).getTime()) < 5000;
+      Math.abs(new Date(prev.createdAt || 0).getTime() - new Date(normalized.createdAt || 0).getTime()) < 15000;
     map.set(normalized.id, {
       ...normalized,
       createdAt: keepLocalTime ? prev.createdAt : normalized.createdAt,
@@ -332,7 +332,7 @@ function upsertSingleMessage(rowOrMsg, { fromServer = false } = {}) {
   const keepLocalTime =
     existing &&
     fromServer &&
-    Math.abs(new Date(existing.createdAt || 0).getTime() - new Date(incoming.createdAt || 0).getTime()) < 5000;
+    Math.abs(new Date(existing.createdAt || 0).getTime() - new Date(incoming.createdAt || 0).getTime()) < 15000;
 
   const nextMap = new Map(state.messages.map((m) => [m.id, m]));
   nextMap.set(incoming.id, {
@@ -1826,7 +1826,8 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
 
   if (insertedRow) {
     upsertSingleMessage(insertedRow, { fromServer: true });
-    renderChat(isChatNearBottom());
+    const currentItem = state.messages.find((m) => m.id === insertedRow.id);
+    if (currentItem) currentItem._confirmed = true;
   }
 });
 
