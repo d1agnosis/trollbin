@@ -935,7 +935,7 @@ document.getElementById("scrollTopBtn").addEventListener("click", () => {
   window.scrollTo({ top: 0, behavior: "smooth" });
 });
 
-// Авторизация и профиль
+// Авторизация и профиль (только по нику и паролю)
 const authModal = document.getElementById("authModal");
 const profileModal = document.getElementById("profileModal");
 let isRegisterMode = false;
@@ -944,7 +944,8 @@ function openAuthModal(register = false) {
   isRegisterMode = register;
   document.getElementById("authModalTitle").textContent = isRegisterMode ? "Регистрация" : "Вход";
   document.getElementById("authSubmitBtn").textContent = isRegisterMode ? "Создать аккаунт" : "Войти";
-  document.getElementById("nickField").style.display = isRegisterMode ? "block" : "none";
+  const nickField = document.getElementById("nickField");
+  if (nickField) nickField.style.display = "block";
   document.getElementById("toggleAuthMode").textContent = isRegisterMode
     ? "Уже есть аккаунт? Войти"
     : "Нет аккаунта? Регистрация";
@@ -959,9 +960,13 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
   if (!supabaseClient) return;
 
   const submitBtn = document.getElementById("authSubmitBtn");
-  const email = document.getElementById("authEmail").value.trim().toLowerCase();
-  const password = document.getElementById("authPassword").value;
   const nick = document.getElementById("authNick").value.trim();
+  const password = document.getElementById("authPassword").value;
+
+  if (!nick) {
+    alert("Введи никнейм.");
+    return;
+  }
 
   if (password.length < 8) {
     alert("Пароль должен быть не менее 8 символов.");
@@ -981,21 +986,6 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
         return;
       }
 
-      const { data: existingEmail, error: checkEmailErr } = await supabaseClient
-        .from("profiles")
-        .select("id")
-        .eq("email", email)
-        .maybeSingle();
-
-      if (checkEmailErr) {
-        alert("Ошибка проверки аккаунта: " + checkEmailErr.message);
-        return;
-      }
-      if (existingEmail) {
-        alert("Такой email уже зарегистрирован.");
-        return;
-      }
-
       if (await isNickTaken(nick)) {
         alert("Этот никнейм уже занят. Выбери другой.");
         return;
@@ -1003,7 +993,7 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
 
       const newRow = {
         id: "u_" + Date.now(),
-        email,
+        email: "",
         password,
         nick,
         avatar: "",
@@ -1027,15 +1017,16 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
       authModal.classList.remove("open");
       await renderAll();
     } else {
+      const nickLower = nick.toLowerCase();
       let matchedUser = state.users.find(
-        (u) => (u.email || "").toLowerCase() === email && u.password === password
+        (u) => (u.nick || "").trim().toLowerCase() === nickLower && u.password === password
       );
 
       if (!matchedUser) {
         const { data: userRow, error: loginErr } = await supabaseClient
           .from("profiles")
           .select("*")
-          .eq("email", email)
+          .ilike("nick", nick)
           .eq("password", password)
           .maybeSingle();
 
@@ -1044,7 +1035,7 @@ document.getElementById("authForm").addEventListener("submit", async (e) => {
           return;
         }
         if (!userRow) {
-          alert("Неверный email или пароль.");
+          alert("Неверный никнейм или пароль.");
           return;
         }
         matchedUser = normalizeUserRow(userRow);
