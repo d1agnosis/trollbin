@@ -1975,10 +1975,35 @@ function renderHeader() {
   }
 }
 
+function matchesPasteSearch(paste, query, contentOnly) {
+  if (!query) return true;
+
+  if (contentOnly) {
+    const contentLower = (paste.content || "").toLowerCase();
+    const terms = query.split(/\s+/).filter(Boolean);
+    return terms.every((term) => contentLower.includes(term));
+  }
+
+  const displayNick = isAnonymousPaste(paste) ? "Anonymous" : paste.authorNick;
+  return (
+    (paste.title || "").toLowerCase().includes(query) ||
+    (paste.content || "").toLowerCase().includes(query) ||
+    (displayNick || "").toLowerCase().includes(query)
+  );
+}
+
 // Рендер списка паст
 function renderPastes() {
   document.getElementById("homeHeroBlock").style.display = "block";
   const query = document.getElementById("searchInput").value.trim().toLowerCase();
+  const contentOnly = Boolean(document.getElementById("contentSearchToggle")?.checked);
+  const searchInput = document.getElementById("searchInput");
+  if (searchInput) {
+    searchInput.placeholder = contentOnly
+      ? "Поиск слов в тексте пасты (например: имя фамилия)..."
+      : "Поиск карточек...";
+  }
+
   const user = getCurrentUser();
   const isOwner = isOwnerUser();
   const list = document.getElementById("pastesContainer");
@@ -1990,14 +2015,7 @@ function renderPastes() {
   }
 
   const filtered = state.pastes
-    .filter((p) => {
-      const displayNick = isAnonymousPaste(p) ? "Anonymous" : p.authorNick;
-      return (
-        p.title.toLowerCase().includes(query) ||
-        p.content.toLowerCase().includes(query) ||
-        displayNick.toLowerCase().includes(query)
-      );
-    })
+    .filter((p) => matchesPasteSearch(p, query, contentOnly))
     .sort((a, b) => {
       const viewsDiff = (b.views || 0) - (a.views || 0);
       if (viewsDiff !== 0) return viewsDiff;
@@ -2496,6 +2514,12 @@ async function renderAll() {
 }
 
 document.getElementById("searchInput").addEventListener("input", () => {
+  if (!openedPasteId && !openedUserId) {
+    renderPastes();
+  }
+});
+
+document.getElementById("contentSearchToggle")?.addEventListener("change", () => {
   if (!openedPasteId && !openedUserId) {
     renderPastes();
   }
