@@ -326,17 +326,13 @@ TROLLFACE — это закрытый и открытый архив, пастб
         <button id="closeAuthModal" type="button">X</button>
       </div>
       <form id="authForm">
-        <div id="nickField" class="field" style="display: none;">
+        <div id="nickField" class="field">
           <label for="authNick">Ник</label>
-          <input id="authNick" type="text" placeholder="Твой ник" />
-        </div>
-        <div class="field">
-          <label for="authEmail">Email</label>
-          <input id="authEmail" type="email" required placeholder="user@example.com" />
+          <input id="authNick" type="text" required minlength="4" placeholder="Твой ник" autocomplete="username" />
         </div>
         <div class="field">
           <label for="authPassword">Пароль (минимум 8 символов)</label>
-          <input id="authPassword" type="password" required minlength="8" placeholder="••••••••" />
+          <input id="authPassword" type="password" required minlength="8" placeholder="••••••••" autocomplete="current-password" />
         </div>
         <button type="submit" id="authSubmitBtn">Войти</button>
         <button type="button" id="toggleAuthMode">Нет аккаунта? Регистрация</button>
@@ -397,6 +393,6 @@ TROLLFACE — это закрытый и открытый архив, пастб
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="script.js?v=20261203_0028"></script>
+  <script src="script.js?v=20261203_0029"></script>
 </body>
 </html>
