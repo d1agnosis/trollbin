@@ -100,10 +100,14 @@ let profileCommentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let draftFameAvatarUrl = "";
 let realtimeChannel = null;
+let isRealtimeSubscribed = false;
 let chatPollTimer = null;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
+
+let messageSeqCounter = 0;
+let lastChatSubmitAt = 0;
 
 const inflightMessageIds = new Set();
 const recentlyDeletedIds = new Set();
@@ -286,12 +290,30 @@ function normalizeFameRow(row) {
   };
 }
 
+function assignMessageSeq(msg) {
+  if (typeof msg._seq === "number") return msg._seq;
+  messageSeqCounter += 1;
+  msg._seq = messageSeqCounter;
+  return msg._seq;
+}
+
 function sortMessagesByTime(list) {
   return [...list].sort((a, b) => {
-    const diff = new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
-    if (diff !== 0) return diff;
-    return String(a.id || "").localeCompare(String(b.id || ""));
+    const seqA = assignMessageSeq(a);
+    const seqB = assignMessageSeq(b);
+    const tA = new Date(a.createdAt || 0).getTime();
+    const tB = new Date(b.createdAt || 0).getTime();
+
+    if (Math.abs(tA - tB) < 3000) {
+      return seqA - seqB;
+    }
+    if (tA !== tB) return tA - tB;
+    return seqA - seqB;
   });
+}
+
+function messagesSignature(list) {
+  return list.map((m) => `${m.id}:${m.text}:${m.mediaUrl || ""}`).join("|");
 }
 
 function mergeMessagesSafely(serverRows) {
@@ -299,23 +321,31 @@ function mergeMessagesSafely(serverRows) {
 
   for (const m of state.messages) {
     if (recentlyDeletedIds.has(m.id)) continue;
-    if (inflightMessageIds.has(m.id)) {
-      map.set(m.id, m);
-    }
+    assignMessageSeq(m);
+    map.set(m.id, m);
   }
 
   for (const row of serverRows) {
     const normalized = normalizeMessageRow(row);
     if (recentlyDeletedIds.has(normalized.id)) continue;
-    const prev = state.messages.find((item) => item.id === normalized.id);
-    const keepLocalTime =
-      prev &&
-      Math.abs(new Date(prev.createdAt || 0).getTime() - new Date(normalized.createdAt || 0).getTime()) < 15000;
-    map.set(normalized.id, {
-      ...normalized,
-      createdAt: keepLocalTime ? prev.createdAt : normalized.createdAt,
-      _confirmed: true
-    });
+    const prev = map.get(normalized.id);
+    if (prev) {
+      assignMessageSeq(prev);
+      const keepLocalTime =
+        Math.abs(new Date(prev.createdAt || 0).getTime() - new Date(normalized.createdAt || 0).getTime()) < 15000;
+      map.set(normalized.id, {
+        ...normalized,
+        createdAt: keepLocalTime ? prev.createdAt : normalized.createdAt,
+        _seq: prev._seq,
+        _confirmed: true
+      });
+    } else {
+      assignMessageSeq(normalized);
+      map.set(normalized.id, {
+        ...normalized,
+        _confirmed: true
+      });
+    }
   }
 
   return sortMessagesByTime([...map.values()]).slice(-150);
@@ -326,6 +356,8 @@ function upsertSingleMessage(rowOrMsg, { fromServer = false } = {}) {
   if (!incoming || !incoming.id || recentlyDeletedIds.has(incoming.id)) return false;
 
   const existing = state.messages.find((m) => m.id === incoming.id);
+  const seq = existing ? assignMessageSeq(existing) : assignMessageSeq(incoming);
+
   if (existing && existing._confirmed && !fromServer) {
     return false;
   }
@@ -339,6 +371,7 @@ function upsertSingleMessage(rowOrMsg, { fromServer = false } = {}) {
   nextMap.set(incoming.id, {
     ...incoming,
     createdAt: keepLocalTime ? existing.createdAt : incoming.createdAt,
+    _seq: seq,
     _confirmed: fromServer || existing?._confirmed || false
   });
   state.messages = sortMessagesByTime([...nextMap.values()]).slice(-150);
@@ -373,6 +406,8 @@ function syncFooterVisibility() {
 
 async function fetchMessagesOnly() {
   if (!supabaseClient) return;
+  if (inflightMessageIds.size > 0 || Date.now() - lastChatSubmitAt < 900) return;
+
   const { data, error } = await supabaseClient
     .from("messages")
     .select("*")
@@ -381,13 +416,48 @@ async function fetchMessagesOnly() {
 
   if (error || !Array.isArray(data)) return;
 
-  const prevSig = state.messages.map((m) => `${m.id}:${m.text}`).join("|");
+  const prevSig = messagesSignature(state.messages);
   const nextMerged = mergeMessagesSafely(data);
-  const nextSig = nextMerged.map((m) => `${m.id}:${m.text}`).join("|");
+  const nextSig = messagesSignature(nextMerged);
 
   state.messages = nextMerged;
   if (prevSig !== nextSig && isChatSectionActive()) {
     renderChat(isChatNearBottom());
+  }
+}
+
+async function fetchPastesOnly() {
+  if (!supabaseClient) return;
+  const { data, error } = await supabaseClient
+    .from("pastes")
+    .select("*")
+    .order("created_at", { ascending: false });
+  if (!error && Array.isArray(data)) {
+    state.pastes = data.map(normalizePasteRow);
+  }
+}
+
+async function fetchUsersOnly() {
+  if (!supabaseClient) return;
+  const { data, error } = await supabaseClient.from("profiles").select("*");
+  if (!error && Array.isArray(data)) {
+    state.users = data.map(normalizeUserRow);
+    if (state.currentUserId && !state.users.some((u) => u.id === state.currentUserId)) {
+      state.currentUserId = null;
+      saveSessionUserId(null);
+    }
+  }
+}
+
+async function fetchFameOnly() {
+  if (!supabaseClient) return;
+  const { data, error } = await supabaseClient
+    .from("fame_persons")
+    .select("*")
+    .order("created_at", { ascending: true });
+  if (!error && Array.isArray(data)) {
+    state.famePersons =
+      data.length > 0 ? data.map(normalizeFameRow) : [...DEFAULT_FAME_PERSONS];
   }
 }
 
@@ -397,43 +467,27 @@ async function refreshFromSupabase() {
     return;
   }
 
-  const [usersRes, pastesRes, messagesRes, fameRes] = await Promise.all([
-    supabaseClient.from("profiles").select("*"),
-    supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
-    supabaseClient
-      .from("messages")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .limit(150),
-    supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true })
+  await Promise.all([
+    fetchUsersOnly(),
+    fetchPastesOnly(),
+    fetchMessagesOnly(),
+    fetchFameOnly()
   ]);
 
-  if (!usersRes.error && Array.isArray(usersRes.data)) {
-    state.users = usersRes.data.map(normalizeUserRow);
-  }
-
-  if (!pastesRes.error && Array.isArray(pastesRes.data)) {
-    state.pastes = pastesRes.data.map(normalizePasteRow);
-  }
-
-  if (!messagesRes.error && Array.isArray(messagesRes.data)) {
-    state.messages = mergeMessagesSafely(messagesRes.data);
-  }
-
-  if (!fameRes.error && Array.isArray(fameRes.data)) {
-    state.famePersons =
-      fameRes.data.length > 0 ? fameRes.data.map(normalizeFameRow) : [...DEFAULT_FAME_PERSONS];
-  }
-
-  if (!usersRes.error && Array.isArray(usersRes.data) && state.currentUserId) {
-    const exists = state.users.some((u) => u.id === state.currentUserId);
-    if (!exists) {
-      state.currentUserId = null;
-      saveSessionUserId(null);
-    }
-  }
-
   state.loaded = true;
+}
+
+function sendBroadcast(event, payload) {
+  if (!supabaseClient || !realtimeChannel || !isRealtimeSubscribed) return;
+  try {
+    realtimeChannel.send({
+      type: "broadcast",
+      event,
+      payload
+    });
+  } catch {
+    // Fallback через postgres_changes и poll
+  }
 }
 
 function subscribeRealtime() {
@@ -442,7 +496,7 @@ function subscribeRealtime() {
   realtimeChannel = supabaseClient
     .channel("trollbin-live-sync", {
       config: {
-        broadcast: { self: false }
+        broadcast: { self: false, ack: false }
       }
     })
     .on("broadcast", { event: "new_msg" }, ({ payload }) => {
@@ -462,16 +516,15 @@ function subscribeRealtime() {
       }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
-      await refreshFromSupabase();
-      if (!openedPasteId) {
-        await renderAll();
+      await fetchPastesOnly();
+      if (!openedPasteId && !openedUserId && !isChatSectionActive()) {
+        renderPastes();
       }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async () => {
-      await refreshFromSupabase();
-      if (!openedUserId) {
-        await renderAll();
-      }
+      await fetchUsersOnly();
+      renderHeader();
+      renderUsersSearch();
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async (payload) => {
       const wasNearBottom = isChatNearBottom();
@@ -503,10 +556,12 @@ function subscribeRealtime() {
       }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "fame_persons" }, async () => {
-      await refreshFromSupabase();
+      await fetchFameOnly();
       renderFameList();
     })
-    .subscribe();
+    .subscribe((status) => {
+      isRealtimeSubscribed = status === "SUBSCRIBED";
+    });
 
   if (!chatPollTimer) {
     chatPollTimer = setInterval(() => {
@@ -865,7 +920,7 @@ document.getElementById("fameEditorForm")?.addEventListener("submit", async (e) 
   }
 
   document.getElementById("fameEditorModal")?.classList.remove("open");
-  await refreshFromSupabase();
+  await fetchFameOnly();
   renderFameList();
 });
 
@@ -881,7 +936,7 @@ document.getElementById("deleteFameBtn")?.addEventListener("click", async () => 
   }
 
   document.getElementById("fameEditorModal")?.classList.remove("open");
-  await refreshFromSupabase();
+  await fetchFameOnly();
   renderFameList();
 });
 
@@ -1321,8 +1376,8 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
 
   e.target.reset();
   document.querySelector('.nav-btn[data-section="home"]').click();
-  await refreshFromSupabase();
-  await renderAll();
+  await fetchPastesOnly();
+  renderPastes();
 });
 
 async function deletePasteById(pasteId, redirectHome = false) {
@@ -1356,7 +1411,7 @@ async function deletePasteById(pasteId, redirectHome = false) {
   }
 
   state.pastes = state.pastes.filter((p) => p.id !== pasteId);
-  await renderAll();
+  renderPastes();
 }
 
 // ===== УЧЁТ ПРОСМОТРОВ С КУЛДАУНОМ 24 ЧАСА =====
@@ -1731,19 +1786,25 @@ function renderChat(scrollToBottom = false) {
   });
 
   let addedNew = false;
-  for (const m of visibleMessages) {
+  for (let i = 0; i < visibleMessages.length; i += 1) {
+    const m = visibleMessages[i];
     const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
     const nextSig = `${m.text}|${m.mediaUrl}|${isMentioned ? 1 : 0}|${formatTimeOnly(m.createdAt)}`;
-    const existingEl = document.getElementById(`chat-msg-${m.id}`);
+    let existingEl = document.getElementById(`chat-msg-${m.id}`);
 
     if (!existingEl) {
-      const el = buildSingleChatMessageElement(m, user, readIds);
-      box.appendChild(el);
+      existingEl = buildSingleChatMessageElement(m, user, readIds);
       renderedMessageIds.add(m.id);
       addedNew = true;
     } else if (existingEl.dataset.sig !== nextSig) {
       const freshEl = buildSingleChatMessageElement(m, user, readIds);
       existingEl.replaceWith(freshEl);
+      existingEl = freshEl;
+    }
+
+    const expectedCurrentNode = box.children[i] || null;
+    if (expectedCurrentNode !== existingEl) {
+      box.insertBefore(existingEl, expectedCurrentNode);
     }
   }
 
@@ -1846,6 +1907,7 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text && !chatDraftMediaUrl) return;
 
+  lastChatSubmitAt = Date.now();
   const nowIso = new Date().toISOString();
   const payload = {
     id: "m_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
@@ -1858,6 +1920,7 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   };
 
   const fullMsg = { ...payload, created_at: nowIso };
+  assignMessageSeq(fullMsg);
 
   inflightMessageIds.add(payload.id);
   recentlyDeletedIds.delete(payload.id);
@@ -1871,13 +1934,7 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   clearChatDraftMedia();
   renderChat(true);
 
-  if (realtimeChannel) {
-    realtimeChannel.send({
-      type: "broadcast",
-      event: "new_msg",
-      payload: fullMsg
-    });
-  }
+  sendBroadcast("new_msg", fullMsg);
 
   const { error } = await supabaseClient.from("messages").insert(payload);
 
@@ -1958,13 +2015,7 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     state.messages = state.messages.filter((m) => m.id !== msgId);
     renderChat(false);
 
-    if (realtimeChannel) {
-      realtimeChannel.send({
-        type: "broadcast",
-        event: "del_msg",
-        payload: { id: msgId }
-      });
-    }
+    sendBroadcast("del_msg", { id: msgId });
 
     const { error } = await supabaseClient
       .from("messages")
