@@ -1977,19 +1977,16 @@ function renderHeader() {
 
 function matchesPasteSearch(paste, query, contentOnly) {
   if (!query) return true;
+  const terms = query.split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return true;
 
   if (contentOnly) {
     const contentLower = (paste.content || "").toLowerCase();
-    const terms = query.split(/\s+/).filter(Boolean);
     return terms.every((term) => contentLower.includes(term));
   }
 
-  const displayNick = isAnonymousPaste(paste) ? "Anonymous" : paste.authorNick;
-  return (
-    (paste.title || "").toLowerCase().includes(query) ||
-    (paste.content || "").toLowerCase().includes(query) ||
-    (displayNick || "").toLowerCase().includes(query)
-  );
+  const titleLower = (paste.title || "").toLowerCase();
+  return terms.every((term) => titleLower.includes(term));
 }
 
 // Рендер списка паст
@@ -2001,7 +1998,7 @@ function renderPastes() {
   if (searchInput) {
     searchInput.placeholder = contentOnly
       ? "Поиск слов в тексте пасты (например: имя фамилия)..."
-      : "Поиск карточек...";
+      : "Поиск по названию пасты...";
   }
 
   const user = getCurrentUser();
