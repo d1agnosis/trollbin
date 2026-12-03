@@ -1584,3 +1584,109 @@ textarea {
     height: 240px;
   }
 }
+
+/* ===== ЗАКРЕПЛЁННЫЕ И ЦВЕТНЫЕ ПАСТЫ НА ГЛАВНОЙ ===== */
+@keyframes pasteColorShimmer {
+  0%,
+  100% {
+    box-shadow: 0 0 14px color-mix(in srgb, var(--paste-accent) 26%, transparent),
+      inset 0 0 18px color-mix(in srgb, var(--paste-accent) 8%, transparent);
+    border-color: color-mix(in srgb, var(--paste-accent) 68%, #222);
+  }
+  50% {
+    box-shadow: 0 0 26px color-mix(in srgb, var(--paste-accent) 52%, transparent),
+      inset 0 0 28px color-mix(in srgb, var(--paste-accent) 16%, transparent);
+    border-color: var(--paste-accent);
+  }
+}
+
+@keyframes pasteSweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.paste-card.has-accent {
+  --paste-accent: #ff3333;
+  position: relative;
+  overflow: hidden;
+  border-color: color-mix(in srgb, var(--paste-accent) 70%, #222);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--paste-accent) 12%, #0d0d0d) 0%,
+    #0a0a0a 55%,
+    color-mix(in srgb, var(--paste-accent) 16%, #0d0d0d) 100%
+  );
+  animation: pasteColorShimmer 3.4s ease-in-out infinite;
+}
+
+.paste-card.has-accent::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    transparent 20%,
+    color-mix(in srgb, var(--paste-accent) 18%, transparent) 50%,
+    transparent 80%
+  );
+  background-size: 220% 100%;
+  animation: pasteSweep 4.5s linear infinite;
+  pointer-events: none;
+}
+
+.paste-card.has-accent .card-title {
+  color: color-mix(in srgb, var(--paste-accent) 78%, #ffffff);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--paste-accent) 45%, transparent);
+}
+
+.paste-pin-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  border: 1px solid color-mix(in srgb, var(--paste-accent, #ff3333) 75%, #333);
+  color: color-mix(in srgb, var(--paste-accent, #ff3333) 82%, #ffffff);
+  background: color-mix(in srgb, var(--paste-accent, #ff3333) 14%, #0d0d0d);
+}
+
+.paste-owner-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pin-paste-btn.active {
+  border-color: #ffbe2e;
+  color: #ffbe2e;
+}
+
+.paste-color-popover {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #1f1f1f;
+}
+
+.paste-color-dot {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #444;
+  cursor: pointer;
+}
+
+.paste-color-dot.selected {
+  outline: 2px solid #ffffff;
+  outline-offset: 1px;
+}
