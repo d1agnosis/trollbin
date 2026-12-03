@@ -227,6 +227,7 @@ function anonymousAuthorHtml(avatarClass = "avatar-sm") {
 
 function normalizePasteRow(row) {
   const isAnon = Boolean(row.is_anonymous) || row.author_nick === "Anonymous";
+  const isPinned = Boolean(row.is_pinned);
   return {
     id: row.id,
     userId: row.user_id,
@@ -238,7 +239,8 @@ function normalizePasteRow(row) {
     img: row.img || "",
     content: row.content || "",
     views: typeof row.views === "number" && row.views >= 0 ? row.views : 0,
-    isPinned: Boolean(row.is_pinned),
+    isPinned,
+    pinOrder: isPinned && typeof row.pin_order === "number" ? row.pin_order : 0,
     accentColor: row.accent_color ? sanitizeHexColor(row.accent_color) : "",
     comments: Array.isArray(row.comments) ? row.comments : []
   };
@@ -1273,6 +1275,7 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
     content,
     views: 0,
     is_pinned: false,
+    pin_order: 0,
     accent_color: "",
     comments: []
   };
@@ -1985,16 +1988,34 @@ function matchesPasteSearch(paste, query, contentOnly) {
   return terms.every((term) => titleLower.includes(term));
 }
 
-// ===== РУЧНОЕ ЗАКРЕПЛЕНИЕ И СМЕНА ЦВЕТА ПАСТ (ТОЛЬКО ДЛЯ ОВНЕРА) =====
+function getSortedPinnedPastes() {
+  return state.pastes
+    .filter((p) => p.isPinned)
+    .sort((a, b) => {
+      const orderDiff = (a.pinOrder || 0) - (b.pinOrder || 0);
+      if (orderDiff !== 0) return orderDiff;
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
+}
+
+// ===== РУЧНОЕ ЗАКРЕПЛЕНИЕ, ПОРЯДОК И СМЕНА ЦВЕТА ПАСТ (ТОЛЬКО ДЛЯ ОВНЕРА) =====
 async function togglePinPaste(pasteId) {
   if (!supabaseClient || !isOwnerUser()) return;
   const paste = state.pastes.find((p) => p.id === pasteId);
   if (!paste) return;
 
   const nextPinned = !paste.isPinned;
+  let nextOrder = 0;
+
+  if (nextPinned) {
+    const pinnedList = getSortedPinnedPastes();
+    const maxOrder = pinnedList.reduce((max, item) => Math.max(max, item.pinOrder || 0), 0);
+    nextOrder = maxOrder + 1;
+  }
+
   const { error } = await supabaseClient
     .from("pastes")
-    .update({ is_pinned: nextPinned })
+    .update({ is_pinned: nextPinned, pin_order: nextOrder })
     .eq("id", pasteId);
 
   if (error) {
@@ -2003,6 +2024,56 @@ async function togglePinPaste(pasteId) {
   }
 
   paste.isPinned = nextPinned;
+  paste.pinOrder = nextOrder;
+  renderPastes();
+}
+
+async function movePinnedPaste(pasteId, direction) {
+  console.log("[PIN MOVE] start:", { pasteId, direction, isOwner: isOwnerUser() });
+  if (!supabaseClient || !isOwnerUser()) {
+    alert("Нет подключения к Supabase или ты не залогинен как d1agnoz.");
+    return;
+  }
+
+  const pinnedList = getSortedPinnedPastes();
+  const idx = pinnedList.findIndex((p) => p.id === pasteId);
+  if (idx === -1) {
+    alert("Паста не найдена в списке закреплённых.");
+    return;
+  }
+
+  const targetIdx = direction === "up" ? idx - 1 : idx + 1;
+  if (targetIdx < 0 || targetIdx >= pinnedList.length) return;
+
+  const normalized = pinnedList.map((item, i) => ({
+    paste: item,
+    order: i + 1
+  }));
+
+  const tempOrder = normalized[idx].order;
+  normalized[idx].order = normalized[targetIdx].order;
+  normalized[targetIdx].order = tempOrder;
+
+  for (const { paste, order } of normalized) {
+    const { data, error } = await supabaseClient
+      .from("pastes")
+      .update({ pin_order: order })
+      .eq("id", paste.id)
+      .select("id, pin_order");
+
+    console.log("[PIN MOVE] db result:", paste.title, { data, error });
+
+    if (error) {
+      alert("Ошибка базы при смене порядка: " + error.message);
+      return;
+    }
+    if (!data || data.length === 0) {
+      alert("Supabase заблокировал обновление строки (RLS). Выполни политику UPDATE в SQL Editor.");
+      return;
+    }
+    paste.pinOrder = order;
+  }
+
   renderPastes();
 }
 
@@ -2052,10 +2123,16 @@ function renderPastes() {
     .filter((p) => matchesPasteSearch(p, query, contentOnly))
     .sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+      if (a.isPinned && b.isPinned) {
+        const orderDiff = (a.pinOrder || 0) - (b.pinOrder || 0);
+        if (orderDiff !== 0) return orderDiff;
+      }
       const viewsDiff = (b.views || 0) - (a.views || 0);
       if (viewsDiff !== 0) return viewsDiff;
       return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
     });
+
+  const pinnedFiltered = filtered.filter((p) => p.isPinned);
 
   document.getElementById("pasteCounter").textContent = `Паст: ${filtered.length} (всего: ${state.pastes.length})`;
 
@@ -2072,8 +2149,20 @@ function renderPastes() {
     const accentAttr = hasAccent ? `style="--paste-accent: ${escapeHtml(p.accentColor)};"` : "";
     const pinBadgeHtml = p.isPinned ? `<span class="paste-pin-badge">📌 PINNED</span>` : "";
 
+    let pinOrderButtonsHtml = "";
+    if (isOwner && p.isPinned) {
+      const pinIdx = pinnedFiltered.findIndex((item) => item.id === p.id);
+      const canMoveUp = pinIdx > 0;
+      const canMoveDown = pinIdx !== -1 && pinIdx < pinnedFiltered.length - 1;
+      pinOrderButtonsHtml = `
+        <button type="button" class="move-pin-btn" data-move-pin-id="${escapeHtml(p.id)}" data-pin-dir="up" ${canMoveUp ? "" : "disabled"} title="Выше в закрепах">↑</button>
+        <button type="button" class="move-pin-btn" data-move-pin-id="${escapeHtml(p.id)}" data-pin-dir="down" ${canMoveDown ? "" : "disabled"} title="Ниже в закрепах">↓</button>
+      `;
+    }
+
     const ownerControlsHtml = isOwner
       ? `
+        ${pinOrderButtonsHtml}
         <button type="button" class="pin-paste-btn ${p.isPinned ? "active" : ""}" data-pin-paste-id="${escapeHtml(p.id)}" title="${p.isPinned ? "Открепить" : "Закрепить вверху"}">📌</button>
         <button type="button" class="color-paste-btn" data-color-toggle-id="${escapeHtml(p.id)}" title="Выбрать переливающийся цвет">🎨</button>
       `
@@ -2597,6 +2686,13 @@ document.getElementById("contentSearchToggle")?.addEventListener("change", () =>
 });
 
 document.getElementById("pastesContainer").addEventListener("click", async (e) => {
+  const movePinBtn = e.target.closest(".move-pin-btn[data-move-pin-id]");
+  if (movePinBtn) {
+    e.stopPropagation();
+    await movePinnedPaste(movePinBtn.dataset.movePinId, movePinBtn.dataset.pinDir);
+    return;
+  }
+
   const pinBtn = e.target.closest(".pin-paste-btn[data-pin-paste-id]");
   if (pinBtn) {
     e.stopPropagation();
