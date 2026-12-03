@@ -104,7 +104,6 @@ let chatPollTimer = null;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
-let openColorPickerPasteId = null;
 
 const inflightMessageIds = new Set();
 const recentlyDeletedIds = new Set();
@@ -238,8 +237,6 @@ function normalizePasteRow(row) {
     img: row.img || "",
     content: row.content || "",
     views: typeof row.views === "number" && row.views >= 0 ? row.views : 0,
-    isPinned: Boolean(row.is_pinned),
-    accentColor: row.accent_color ? sanitizeHexColor(row.accent_color) : "",
     comments: Array.isArray(row.comments) ? row.comments : []
   };
 }
@@ -1272,8 +1269,6 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
     img,
     content,
     views: 0,
-    is_pinned: false,
-    accent_color: "",
     comments: []
   };
 
@@ -1985,47 +1980,6 @@ function matchesPasteSearch(paste, query, contentOnly) {
   return terms.every((term) => titleLower.includes(term));
 }
 
-// ===== РУЧНОЕ ЗАКРЕПЛЕНИЕ И СМЕНА ЦВЕТА ПАСТ (ТОЛЬКО ДЛЯ ОВНЕРА) =====
-async function togglePinPaste(pasteId) {
-  if (!supabaseClient || !isOwnerUser()) return;
-  const paste = state.pastes.find((p) => p.id === pasteId);
-  if (!paste) return;
-
-  const nextPinned = !paste.isPinned;
-  const { error } = await supabaseClient
-    .from("pastes")
-    .update({ is_pinned: nextPinned })
-    .eq("id", pasteId);
-
-  if (error) {
-    alert("Ошибка закрепления пасты: " + error.message);
-    return;
-  }
-
-  paste.isPinned = nextPinned;
-  renderPastes();
-}
-
-async function setPasteAccentColor(pasteId, hexColor) {
-  if (!supabaseClient || !isOwnerUser()) return;
-  const paste = state.pastes.find((p) => p.id === pasteId);
-  if (!paste) return;
-
-  const nextColor = hexColor ? sanitizeHexColor(hexColor) : "";
-  const { error } = await supabaseClient
-    .from("pastes")
-    .update({ accent_color: nextColor })
-    .eq("id", pasteId);
-
-  if (error) {
-    alert("Ошибка смены цвета пасты: " + error.message);
-    return;
-  }
-
-  paste.accentColor = nextColor;
-  renderPastes();
-}
-
 // Рендер списка паст
 function renderPastes() {
   document.getElementById("homeHeroBlock").style.display = "block";
@@ -2051,7 +2005,6 @@ function renderPastes() {
   const filtered = state.pastes
     .filter((p) => matchesPasteSearch(p, query, contentOnly))
     .sort((a, b) => {
-      if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       const viewsDiff = (b.views || 0) - (a.views || 0);
       if (viewsDiff !== 0) return viewsDiff;
       return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
@@ -2068,56 +2021,20 @@ function renderPastes() {
       : userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm");
     const commentsCount = Array.isArray(p.comments) ? p.comments.length : 0;
 
-    const hasAccent = Boolean(p.accentColor);
-    const accentAttr = hasAccent ? `style="--paste-accent: ${escapeHtml(p.accentColor)};"` : "";
-    const pinBadgeHtml = p.isPinned ? `<span class="paste-pin-badge">📌 PINNED</span>` : "";
-
-    const ownerControlsHtml = isOwner
-      ? `
-        <button type="button" class="pin-paste-btn ${p.isPinned ? "active" : ""}" data-pin-paste-id="${escapeHtml(p.id)}" title="${p.isPinned ? "Открепить" : "Закрепить вверху"}">📌</button>
-        <button type="button" class="color-paste-btn" data-color-toggle-id="${escapeHtml(p.id)}" title="Выбрать переливающийся цвет">🎨</button>
-      `
-      : "";
-
-    const colorPopoverHtml =
-      isOwner && openColorPickerPasteId === p.id
-        ? `
-          <div class="paste-color-popover" data-color-panel="1">
-            ${FAME_COLOR_PRESETS.map(
-              (preset) => `
-                <button
-                  type="button"
-                  class="paste-color-dot ${p.accentColor.toLowerCase() === preset.hex.toLowerCase() ? "selected" : ""}"
-                  data-set-paste-color="${escapeHtml(p.id)}"
-                  data-color-hex="${preset.hex}"
-                  style="background: ${preset.hex};"
-                  title="${escapeHtml(preset.label)}"
-                ></button>
-              `
-            ).join("")}
-            <input type="color" class="custom-paste-color-input" data-custom-color-paste-id="${escapeHtml(p.id)}" value="${escapeHtml(p.accentColor || "#ff3333")}" title="Свой цвет" style="width: 28px; height: 22px; padding: 0; cursor: pointer;" />
-            <button type="button" data-set-paste-color="${escapeHtml(p.id)}" data-color-hex="" style="padding: 2px 8px; font-size: 11px;">Сброс</button>
-          </div>
-        `
-        : "";
-
     return `
-      <article class="card paste-card ${hasAccent ? "has-accent" : ""}" data-paste-id="${escapeHtml(p.id)}" ${accentAttr}>
+      <article class="card paste-card" data-paste-id="${escapeHtml(p.id)}">
         <div class="card-top">
           <div class="card-author">
-            ${pinBadgeHtml}
             ${authorBlock}
             <span class="hint">• ${escapeHtml(formatDate(p.createdAt))}</span>
           </div>
-          <div class="paste-owner-controls">
+          <div style="display: flex; align-items: center; gap: 10px;">
             <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;" title="Комментарии">${ICON_COMMENT_SVG}<span>${commentsCount}</span></span>
             <span class="hint views-stat" style="display: inline-flex; align-items: center; gap: 4px;" title="Просмотры">${ICON_EYE_SVG}<span>${p.views || 0}</span></span>
-            ${ownerControlsHtml}
             ${canDelete ? `<button type="button" class="delete-paste-btn" data-delete-paste-id="${escapeHtml(p.id)}">Удалить</button>` : ""}
           </div>
         </div>
         <h3 class="card-title">${escapeHtml(p.title)}</h3>
-        ${colorPopoverHtml}
       </article>
     `;
   }).join("") || `<div class="card hint">Паст пока нет.</div>`;
@@ -2597,34 +2514,6 @@ document.getElementById("contentSearchToggle")?.addEventListener("change", () =>
 });
 
 document.getElementById("pastesContainer").addEventListener("click", async (e) => {
-  const pinBtn = e.target.closest(".pin-paste-btn[data-pin-paste-id]");
-  if (pinBtn) {
-    e.stopPropagation();
-    await togglePinPaste(pinBtn.dataset.pinPasteId);
-    return;
-  }
-
-  const colorToggleBtn = e.target.closest(".color-paste-btn[data-color-toggle-id]");
-  if (colorToggleBtn) {
-    e.stopPropagation();
-    const id = colorToggleBtn.dataset.colorToggleId;
-    openColorPickerPasteId = openColorPickerPasteId === id ? null : id;
-    renderPastes();
-    return;
-  }
-
-  const setColorBtn = e.target.closest("[data-set-paste-color]");
-  if (setColorBtn) {
-    e.stopPropagation();
-    await setPasteAccentColor(setColorBtn.dataset.setPasteColor, setColorBtn.dataset.colorHex);
-    return;
-  }
-
-  if (e.target.closest("[data-color-panel]")) {
-    e.stopPropagation();
-    return;
-  }
-
   const deleteBtn = e.target.closest(".delete-paste-btn");
   if (deleteBtn) {
     e.stopPropagation();
@@ -2643,14 +2532,6 @@ document.getElementById("pastesContainer").addEventListener("click", async (e) =
   const pasteCard = e.target.closest(".paste-card[data-paste-id]");
   if (pasteCard) {
     openPasteInNewTab(pasteCard.dataset.pasteId);
-  }
-});
-
-document.getElementById("pastesContainer").addEventListener("change", async (e) => {
-  const colorInput = e.target.closest(".custom-paste-color-input[data-custom-color-paste-id]");
-  if (colorInput) {
-    e.stopPropagation();
-    await setPasteAccentColor(colorInput.dataset.customColorPasteId, colorInput.value);
   }
 });
 
