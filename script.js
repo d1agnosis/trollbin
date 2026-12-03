@@ -1,9 +1,9 @@
 const SUPABASE_URL = "https://hezvlveiotaxxljedkgn.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_-Ozh_iqj07nBAoBYJoaeuA_PoRevKB4";
-const SESSION_USER_KEY = "trollbin_session_user_v1";
-const VIEWED_PASTES_KEY = "trollbin_viewed_pastes_v1";
-const VIEWED_PROFILES_KEY = "trollbin_viewed_profiles_v1";
-const READ_MENTIONS_KEY = "trollbin_read_mentions_v1";
+const SESSION_USER_KEY = "trollface_session_user_v1";
+const VIEWED_PASTES_KEY = "trollface_viewed_pastes_v1";
+const VIEWED_PROFILES_KEY = "trollface_viewed_profiles_v1";
+const READ_MENTIONS_KEY = "trollface_read_mentions_v1";
 const VIEW_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
 const DISPLAY_TIME_ZONE = "Europe/Amsterdam";
@@ -24,9 +24,9 @@ const DEFAULT_FAME_PERSONS = [
     nick: "d1agnoz",
     badge: "FOUNDER // LEGEND",
     avatar: "remake_ruler__head__by_mrzenithlord_dfujayp-fullview.png",
-    shortDesc: "Создатель архива TROLLBIN и главный архитектор движухи.",
+    shortDesc: "Создатель архива TROLLFACE и главный архитектор движухи.",
     fullDesc:
-      "d1agnoz — основатель проекта TROLLBIN.\n\nИзвестен в узких кругах Telegram и Discord как создатель минималистичных архивов и один из ключевых персонажей комьюнити.\n\nСтатус: Активен.",
+      "d1agnoz — основатель проекта TROLLFACE.\n\nИзвестен в узких кругах Telegram и Discord как создатель минималистичных архивов и один из ключевых персонажей комьюнити.\n\nСтатус: Активен.",
     accentColor: "#ff3333"
   }
 ];
@@ -439,7 +439,7 @@ function subscribeRealtime() {
   if (!supabaseClient || realtimeChannel) return;
 
   realtimeChannel = supabaseClient
-    .channel("trollbin-live-sync")
+    .channel("trollface-live-sync")
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
       await refreshFromSupabase();
       if (!openedPasteId) {
@@ -2064,7 +2064,7 @@ async function renderUserProfilePage() {
   const targetUser = state.users.find((u) => u.id === openedUserId);
 
   if (!targetUser) {
-    document.title = "Профиль не найден // TROLLBIN";
+    document.title = "Профиль не найден // TROLLFACE";
     list.innerHTML = `
       <div class="single-topbar">
         <a href="index.html"><button type="button">← На главную</button></a>
@@ -2075,7 +2075,7 @@ async function renderUserProfilePage() {
   }
 
   await registerProfileView(targetUser.id);
-  document.title = `${targetUser.nick} // Профиль TROLLBIN`;
+  document.title = `${targetUser.nick} // Профиль TROLLFACE`;
   const userPastes = state.pastes.filter((p) => p.userId === targetUser.id && !isAnonymousPaste(p));
   const profileViews = typeof targetUser.views === "number" ? targetUser.views : 0;
   const profileLikes = Array.isArray(targetUser.likes) ? targetUser.likes.length : 0;
@@ -2329,7 +2329,7 @@ async function renderSinglePastePage() {
   const isOwner = isOwnerUser();
 
   if (!paste) {
-    document.title = "Паста не найдена // TROLLBIN";
+    document.title = "Паста не найдена // TROLLFACE";
     list.innerHTML = `
       <div class="single-topbar">
         <button type="button" id="closeMissingTabBtn">Закрыть вкладку</button>
@@ -2349,7 +2349,7 @@ async function renderSinglePastePage() {
   const authorBlock = anon
     ? anonymousAuthorHtml("avatar-sm")
     : userLinkHtml(authorProfile.id, authorProfile.nick, authorProfile.avatar, "avatar-sm");
-  document.title = `${paste.title} // TROLLBIN`;
+  document.title = `${paste.title} // TROLLFACE`;
   const canDeletePaste = Boolean(user && (user.id === paste.userId || isOwner));
 
   const commentsHtml = (paste.comments || []).map((c) => {
@@ -2505,7 +2505,7 @@ async function renderAll() {
   } else if (openedUserId) {
     await renderUserProfilePage();
   } else {
-    document.title = "TROLLBIN // Minimal Red";
+    document.title = "TROLLFACE";
     renderPastes();
   }
 }
