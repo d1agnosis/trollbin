@@ -100,19 +100,14 @@ let profileCommentsCollapsed = false;
 let draftBannerValue = BANNER_PRESETS[0].css;
 let draftFameAvatarUrl = "";
 let realtimeChannel = null;
-let isRealtimeSubscribed = false;
 let chatPollTimer = null;
 
 let chatReplyTarget = null;
 let chatDraftMediaUrl = "";
 
-let messageSeqCounter = 0;
-let lastChatSubmitAt = 0;
-
 const inflightMessageIds = new Set();
 const recentlyDeletedIds = new Set();
 const pendingViewLocks = new Set();
-let renderedMessageIds = new Set();
 
 const urlParams = new URLSearchParams(window.location.search);
 let openedPasteId = urlParams.get("paste");
@@ -290,30 +285,12 @@ function normalizeFameRow(row) {
   };
 }
 
-function assignMessageSeq(msg) {
-  if (typeof msg._seq === "number") return msg._seq;
-  messageSeqCounter += 1;
-  msg._seq = messageSeqCounter;
-  return msg._seq;
-}
-
 function sortMessagesByTime(list) {
   return [...list].sort((a, b) => {
-    const seqA = assignMessageSeq(a);
-    const seqB = assignMessageSeq(b);
-    const tA = new Date(a.createdAt || 0).getTime();
-    const tB = new Date(b.createdAt || 0).getTime();
-
-    if (Math.abs(tA - tB) < 3000) {
-      return seqA - seqB;
-    }
-    if (tA !== tB) return tA - tB;
-    return seqA - seqB;
+    const diff = new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+    if (diff !== 0) return diff;
+    return String(a.id || "").localeCompare(String(b.id || ""));
   });
-}
-
-function messagesSignature(list) {
-  return list.map((m) => `${m.id}:${m.text}:${m.mediaUrl || ""}`).join("|");
 }
 
 function mergeMessagesSafely(serverRows) {
@@ -321,31 +298,23 @@ function mergeMessagesSafely(serverRows) {
 
   for (const m of state.messages) {
     if (recentlyDeletedIds.has(m.id)) continue;
-    assignMessageSeq(m);
-    map.set(m.id, m);
+    if (inflightMessageIds.has(m.id)) {
+      map.set(m.id, m);
+    }
   }
 
   for (const row of serverRows) {
     const normalized = normalizeMessageRow(row);
     if (recentlyDeletedIds.has(normalized.id)) continue;
-    const prev = map.get(normalized.id);
-    if (prev) {
-      assignMessageSeq(prev);
-      const keepLocalTime =
-        Math.abs(new Date(prev.createdAt || 0).getTime() - new Date(normalized.createdAt || 0).getTime()) < 15000;
-      map.set(normalized.id, {
-        ...normalized,
-        createdAt: keepLocalTime ? prev.createdAt : normalized.createdAt,
-        _seq: prev._seq,
-        _confirmed: true
-      });
-    } else {
-      assignMessageSeq(normalized);
-      map.set(normalized.id, {
-        ...normalized,
-        _confirmed: true
-      });
-    }
+    const prev = state.messages.find((item) => item.id === normalized.id);
+    const keepLocalTime =
+      prev &&
+      Math.abs(new Date(prev.createdAt || 0).getTime() - new Date(normalized.createdAt || 0).getTime()) < 15000;
+    map.set(normalized.id, {
+      ...normalized,
+      createdAt: keepLocalTime ? prev.createdAt : normalized.createdAt,
+      _confirmed: true
+    });
   }
 
   return sortMessagesByTime([...map.values()]).slice(-150);
@@ -356,8 +325,6 @@ function upsertSingleMessage(rowOrMsg, { fromServer = false } = {}) {
   if (!incoming || !incoming.id || recentlyDeletedIds.has(incoming.id)) return false;
 
   const existing = state.messages.find((m) => m.id === incoming.id);
-  const seq = existing ? assignMessageSeq(existing) : assignMessageSeq(incoming);
-
   if (existing && existing._confirmed && !fromServer) {
     return false;
   }
@@ -371,7 +338,6 @@ function upsertSingleMessage(rowOrMsg, { fromServer = false } = {}) {
   nextMap.set(incoming.id, {
     ...incoming,
     createdAt: keepLocalTime ? existing.createdAt : incoming.createdAt,
-    _seq: seq,
     _confirmed: fromServer || existing?._confirmed || false
   });
   state.messages = sortMessagesByTime([...nextMap.values()]).slice(-150);
@@ -406,8 +372,6 @@ function syncFooterVisibility() {
 
 async function fetchMessagesOnly() {
   if (!supabaseClient) return;
-  if (inflightMessageIds.size > 0 || Date.now() - lastChatSubmitAt < 900) return;
-
   const { data, error } = await supabaseClient
     .from("messages")
     .select("*")
@@ -416,48 +380,13 @@ async function fetchMessagesOnly() {
 
   if (error || !Array.isArray(data)) return;
 
-  const prevSig = messagesSignature(state.messages);
+  const prevSig = state.messages.map((m) => `${m.id}:${m.text}`).join("|");
   const nextMerged = mergeMessagesSafely(data);
-  const nextSig = messagesSignature(nextMerged);
+  const nextSig = nextMerged.map((m) => `${m.id}:${m.text}`).join("|");
 
   state.messages = nextMerged;
   if (prevSig !== nextSig && isChatSectionActive()) {
     renderChat(isChatNearBottom());
-  }
-}
-
-async function fetchPastesOnly() {
-  if (!supabaseClient) return;
-  const { data, error } = await supabaseClient
-    .from("pastes")
-    .select("*")
-    .order("created_at", { ascending: false });
-  if (!error && Array.isArray(data)) {
-    state.pastes = data.map(normalizePasteRow);
-  }
-}
-
-async function fetchUsersOnly() {
-  if (!supabaseClient) return;
-  const { data, error } = await supabaseClient.from("profiles").select("*");
-  if (!error && Array.isArray(data)) {
-    state.users = data.map(normalizeUserRow);
-    if (state.currentUserId && !state.users.some((u) => u.id === state.currentUserId)) {
-      state.currentUserId = null;
-      saveSessionUserId(null);
-    }
-  }
-}
-
-async function fetchFameOnly() {
-  if (!supabaseClient) return;
-  const { data, error } = await supabaseClient
-    .from("fame_persons")
-    .select("*")
-    .order("created_at", { ascending: true });
-  if (!error && Array.isArray(data)) {
-    state.famePersons =
-      data.length > 0 ? data.map(normalizeFameRow) : [...DEFAULT_FAME_PERSONS];
   }
 }
 
@@ -467,78 +396,72 @@ async function refreshFromSupabase() {
     return;
   }
 
-  await Promise.all([
-    fetchUsersOnly(),
-    fetchPastesOnly(),
-    fetchMessagesOnly(),
-    fetchFameOnly()
+  const [usersRes, pastesRes, messagesRes, fameRes] = await Promise.all([
+    supabaseClient.from("profiles").select("*"),
+    supabaseClient.from("pastes").select("*").order("created_at", { ascending: false }),
+    supabaseClient
+      .from("messages")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(150),
+    supabaseClient.from("fame_persons").select("*").order("created_at", { ascending: true })
   ]);
 
-  state.loaded = true;
-}
-
-function sendBroadcast(event, payload) {
-  if (!supabaseClient || !realtimeChannel || !isRealtimeSubscribed) return;
-  try {
-    realtimeChannel.send({
-      type: "broadcast",
-      event,
-      payload
-    });
-  } catch {
-    // Fallback через postgres_changes и poll
+  if (!usersRes.error && Array.isArray(usersRes.data)) {
+    state.users = usersRes.data.map(normalizeUserRow);
   }
+
+  if (!pastesRes.error && Array.isArray(pastesRes.data)) {
+    state.pastes = pastesRes.data.map(normalizePasteRow);
+  }
+
+  if (!messagesRes.error && Array.isArray(messagesRes.data)) {
+    state.messages = mergeMessagesSafely(messagesRes.data);
+  }
+
+  if (!fameRes.error && Array.isArray(fameRes.data)) {
+    state.famePersons =
+      fameRes.data.length > 0 ? fameRes.data.map(normalizeFameRow) : [...DEFAULT_FAME_PERSONS];
+  }
+
+  if (!usersRes.error && Array.isArray(usersRes.data) && state.currentUserId) {
+    const exists = state.users.some((u) => u.id === state.currentUserId);
+    if (!exists) {
+      state.currentUserId = null;
+      saveSessionUserId(null);
+    }
+  }
+
+  state.loaded = true;
 }
 
 function subscribeRealtime() {
   if (!supabaseClient || realtimeChannel) return;
 
   realtimeChannel = supabaseClient
-    .channel("trollbin-live-sync", {
-      config: {
-        broadcast: { self: false, ack: false }
-      }
-    })
-    .on("broadcast", { event: "new_msg" }, ({ payload }) => {
-      if (!payload || !payload.id) return;
-      const wasNearBottom = isChatNearBottom();
-      const changed = upsertSingleMessage(payload, { fromServer: false });
-      if (changed && isChatSectionActive()) {
-        renderChat(wasNearBottom);
-      }
-    })
-    .on("broadcast", { event: "del_msg" }, ({ payload }) => {
-      if (!payload || !payload.id) return;
-      recentlyDeletedIds.add(payload.id);
-      state.messages = state.messages.filter((m) => m.id !== payload.id);
-      if (isChatSectionActive()) {
-        renderChat(false);
-      }
-    })
+    .channel("trollbin-live-sync")
     .on("postgres_changes", { event: "*", schema: "public", table: "pastes" }, async () => {
-      await fetchPastesOnly();
-      if (!openedPasteId && !openedUserId && !isChatSectionActive()) {
-        renderPastes();
+      await refreshFromSupabase();
+      if (!openedPasteId) {
+        await renderAll();
       }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, async () => {
-      await fetchUsersOnly();
-      renderHeader();
-      renderUsersSearch();
+      await refreshFromSupabase();
+      if (!openedUserId) {
+        await renderAll();
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, async (payload) => {
       const wasNearBottom = isChatNearBottom();
 
       if (payload.eventType === "INSERT" && payload.new) {
         inflightMessageIds.delete(payload.new.id);
-        const alreadyInState = state.messages.some((m) => m.id === payload.new.id);
-        upsertSingleMessage(payload.new, { fromServer: true });
-        if (isChatSectionActive()) {
+        const changed = upsertSingleMessage(payload.new, { fromServer: true });
+        if (changed && isChatSectionActive()) {
           const user = getCurrentUser();
           const isMine = Boolean(user && payload.new.user_id === user.id);
-          if (!alreadyInState && !isMine) {
-            renderChat(wasNearBottom);
-          }
+          renderChat(wasNearBottom || isMine);
         }
       } else if (payload.eventType === "DELETE" && payload.old) {
         recentlyDeletedIds.add(payload.old.id);
@@ -556,19 +479,17 @@ function subscribeRealtime() {
       }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "fame_persons" }, async () => {
-      await fetchFameOnly();
+      await refreshFromSupabase();
       renderFameList();
     })
-    .subscribe((status) => {
-      isRealtimeSubscribed = status === "SUBSCRIBED";
-    });
+    .subscribe();
 
   if (!chatPollTimer) {
     chatPollTimer = setInterval(() => {
       if (document.visibilityState === "visible" && isChatSectionActive()) {
         fetchMessagesOnly();
       }
-    }, 2500);
+    }, 5000);
   }
 }
 
@@ -920,7 +841,7 @@ document.getElementById("fameEditorForm")?.addEventListener("submit", async (e) 
   }
 
   document.getElementById("fameEditorModal")?.classList.remove("open");
-  await fetchFameOnly();
+  await refreshFromSupabase();
   renderFameList();
 });
 
@@ -936,7 +857,7 @@ document.getElementById("deleteFameBtn")?.addEventListener("click", async () => 
   }
 
   document.getElementById("fameEditorModal")?.classList.remove("open");
-  await fetchFameOnly();
+  await refreshFromSupabase();
   renderFameList();
 });
 
@@ -1376,8 +1297,8 @@ document.getElementById("addPastForm").addEventListener("submit", async (e) => {
 
   e.target.reset();
   document.querySelector('.nav-btn[data-section="home"]').click();
-  await fetchPastesOnly();
-  renderPastes();
+  await refreshFromSupabase();
+  await renderAll();
 });
 
 async function deletePasteById(pasteId, redirectHome = false) {
@@ -1411,7 +1332,7 @@ async function deletePasteById(pasteId, redirectHome = false) {
   }
 
   state.pastes = state.pastes.filter((p) => p.id !== pasteId);
-  renderPastes();
+  await renderAll();
 }
 
 // ===== УЧЁТ ПРОСМОТРОВ С КУЛДАУНОМ 24 ЧАСА =====
@@ -1670,56 +1591,6 @@ function clearChatDraftMedia() {
   if (wrap) wrap.style.display = "none";
 }
 
-function buildSingleChatMessageElement(m, user, readIds) {
-  const author = getUserById(m.userId, m.authorNick, m.authorAvatar);
-  const isOwn = Boolean(user && user.id === m.userId);
-  const canDelete = isOwn;
-  const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
-
-  const replyHtml = m.replyTo
-    ? `
-      <div class="tg-quote-box" data-scroll-to-msg="${escapeHtml(m.replyTo.id || "")}">
-        <div class="tg-quote-nick">${escapeHtml(m.replyTo.authorNick || "Сообщение")}</div>
-        <div class="tg-quote-text">${escapeHtml(m.replyTo.text || "Медиа")}</div>
-      </div>
-    `
-    : "";
-
-  const mediaHtml =
-    m.mediaUrl && isSafeUrl(m.mediaUrl)
-      ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" loading="lazy" class="tg-msg-media" />`
-      : "";
-
-  const row = document.createElement("div");
-  row.className = `tg-msg-row ${isOwn ? "own" : ""}`;
-  row.id = `chat-msg-${m.id}`;
-  row.dataset.msgId = m.id;
-  row.dataset.sig = `${m.text}|${m.mediaUrl}|${isMentioned ? 1 : 0}|${formatTimeOnly(m.createdAt)}`;
-
-  row.innerHTML = `
-    <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
-      ${avatarHtml(author.avatar, author.nick, "avatar-sm")}
-    </a>
-    <div class="tg-bubble ${isMentioned ? "mentioned" : ""}">
-      <div class="tg-bubble-top">
-        <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}</span>
-        <div class="tg-msg-actions">
-          <button type="button" class="reply-msg-btn" data-reply-msg="${escapeHtml(m.id)}" title="Ответить">↩</button>
-          ${canDelete ? `<button type="button" class="delete-msg-btn" data-delete-msg="${escapeHtml(m.id)}" title="Удалить">✕</button>` : ""}
-        </div>
-      </div>
-      ${replyHtml}
-      ${mediaHtml}
-      ${m.text ? `<div class="tg-msg-text">${formatChatTextWithMentions(m.text)}</div>` : ""}
-      <div class="tg-msg-meta">
-        <span>${escapeHtml(formatTimeOnly(m.createdAt))}</span>
-      </div>
-    </div>
-  `;
-
-  return row;
-}
-
 function renderChat(scrollToBottom = false) {
   const box = document.getElementById("chatMessages");
   const membersStat = document.getElementById("chatMembersStat");
@@ -1748,10 +1619,13 @@ function renderChat(scrollToBottom = false) {
 
   if (!state.loaded) {
     box.innerHTML = `<div class="hint" style="text-align:center; padding: 20px;">Загрузка сообщений...</div>`;
-    renderedMessageIds.clear();
     updateChatFloatingButtons();
     return;
   }
+
+  const prevScrollTop = box.scrollTop;
+  const prevScrollHeight = box.scrollHeight;
+  const hadMessages = Boolean(box.querySelector(".tg-msg-row"));
 
   const filterQuery = (document.getElementById("chatSearchInput")?.value || "").trim().toLowerCase();
   const sortedMessages = sortMessagesByTime(state.messages);
@@ -1765,51 +1639,63 @@ function renderChat(scrollToBottom = false) {
 
   if (visibleMessages.length === 0) {
     box.innerHTML = `<div class="hint" style="text-align:center; padding: 20px;">Сообщений пока нет. Напиши первым!</div>`;
-    renderedMessageIds.clear();
     updateChatFloatingButtons();
     return;
   }
 
-  if (!box.querySelector(".tg-msg-row")) {
-    box.innerHTML = "";
-    renderedMessageIds.clear();
-  }
-
   const readIds = getReadMentionIds();
-  const targetIds = new Set(visibleMessages.map((m) => m.id));
 
-  box.querySelectorAll(".tg-msg-row[data-msg-id]").forEach((el) => {
-    if (!targetIds.has(el.dataset.msgId)) {
-      renderedMessageIds.delete(el.dataset.msgId);
-      el.remove();
-    }
-  });
+  box.innerHTML = visibleMessages
+    .map((m) => {
+      const author = getUserById(m.userId, m.authorNick, m.authorAvatar);
+      const isOwn = Boolean(user && user.id === m.userId);
+      const canDelete = isOwn;
+      const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
 
-  let addedNew = false;
-  for (let i = 0; i < visibleMessages.length; i += 1) {
-    const m = visibleMessages[i];
-    const isMentioned = isMessageForCurrentUser(m, user) && !readIds.has(m.id);
-    const nextSig = `${m.text}|${m.mediaUrl}|${isMentioned ? 1 : 0}|${formatTimeOnly(m.createdAt)}`;
-    let existingEl = document.getElementById(`chat-msg-${m.id}`);
+      const replyHtml = m.replyTo
+        ? `
+          <div class="tg-quote-box" data-scroll-to-msg="${escapeHtml(m.replyTo.id || "")}">
+            <div class="tg-quote-nick">${escapeHtml(m.replyTo.authorNick || "Сообщение")}</div>
+            <div class="tg-quote-text">${escapeHtml(m.replyTo.text || "Медиа")}</div>
+          </div>
+        `
+        : "";
 
-    if (!existingEl) {
-      existingEl = buildSingleChatMessageElement(m, user, readIds);
-      renderedMessageIds.add(m.id);
-      addedNew = true;
-    } else if (existingEl.dataset.sig !== nextSig) {
-      const freshEl = buildSingleChatMessageElement(m, user, readIds);
-      existingEl.replaceWith(freshEl);
-      existingEl = freshEl;
-    }
+      const mediaHtml =
+        m.mediaUrl && isSafeUrl(m.mediaUrl)
+          ? `<img src="${escapeHtml(m.mediaUrl)}" alt="Медиа" loading="lazy" class="tg-msg-media" />`
+          : "";
 
-    const expectedCurrentNode = box.children[i] || null;
-    if (expectedCurrentNode !== existingEl) {
-      box.insertBefore(existingEl, expectedCurrentNode);
-    }
-  }
+      return `
+        <div class="tg-msg-row ${isOwn ? "own" : ""}" id="chat-msg-${escapeHtml(m.id)}" data-msg-id="${escapeHtml(m.id)}">
+          <a href="index.html?user=${encodeURIComponent(author.id)}" class="tg-msg-avatar user-trigger" data-user-id="${escapeHtml(author.id)}">
+            ${avatarHtml(author.avatar, author.nick, "avatar-sm")}
+          </a>
+          <div class="tg-bubble ${isMentioned ? "mentioned" : ""}">
+            <div class="tg-bubble-top">
+              <span class="tg-author-name" data-mention-insert="${escapeHtml(author.nick)}">${escapeHtml(author.nick)}</span>
+              <div class="tg-msg-actions">
+                <button type="button" class="reply-msg-btn" data-reply-msg="${escapeHtml(m.id)}" title="Ответить">↩</button>
+                ${canDelete ? `<button type="button" class="delete-msg-btn" data-delete-msg="${escapeHtml(m.id)}" title="Удалить">✕</button>` : ""}
+              </div>
+            </div>
+            ${replyHtml}
+            ${mediaHtml}
+            ${m.text ? `<div class="tg-msg-text">${formatChatTextWithMentions(m.text)}</div>` : ""}
+            <div class="tg-msg-meta">
+              <span>${escapeHtml(formatTimeOnly(m.createdAt))}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
 
-  if (scrollToBottom || addedNew) {
+  if (scrollToBottom) {
     box.scrollTop = box.scrollHeight;
+  } else if (hadMessages) {
+    const heightDelta = prevScrollHeight - box.scrollHeight;
+    box.scrollTop = Math.max(0, prevScrollTop - heightDelta);
   }
 
   updateChatFloatingButtons();
@@ -1907,7 +1793,6 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text && !chatDraftMediaUrl) return;
 
-  lastChatSubmitAt = Date.now();
   const nowIso = new Date().toISOString();
   const payload = {
     id: "m_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
@@ -1919,13 +1804,10 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
     reply_to: chatReplyTarget
   };
 
-  const fullMsg = { ...payload, created_at: nowIso };
-  assignMessageSeq(fullMsg);
-
   inflightMessageIds.add(payload.id);
   recentlyDeletedIds.delete(payload.id);
 
-  upsertSingleMessage(fullMsg, { fromServer: false });
+  upsertSingleMessage({ ...payload, created_at: nowIso }, { fromServer: false });
 
   input.value = "";
   const popup = document.getElementById("mentionPopup");
@@ -1934,9 +1816,11 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
   clearChatDraftMedia();
   renderChat(true);
 
-  sendBroadcast("new_msg", fullMsg);
-
-  const { error } = await supabaseClient.from("messages").insert(payload);
+  const { data: insertedRow, error } = await supabaseClient
+    .from("messages")
+    .insert(payload)
+    .select("*")
+    .single();
 
   inflightMessageIds.delete(payload.id);
 
@@ -1947,8 +1831,11 @@ document.getElementById("chatForm")?.addEventListener("submit", async (e) => {
     return;
   }
 
-  const currentItem = state.messages.find((m) => m.id === payload.id);
-  if (currentItem) currentItem._confirmed = true;
+  if (insertedRow) {
+    upsertSingleMessage(insertedRow, { fromServer: true });
+    const currentItem = state.messages.find((m) => m.id === insertedRow.id);
+    if (currentItem) currentItem._confirmed = true;
+  }
 });
 
 document.getElementById("chatMessages")?.addEventListener("click", async (e) => {
@@ -2014,8 +1901,6 @@ document.getElementById("chatMessages")?.addEventListener("click", async (e) => 
     inflightMessageIds.delete(msgId);
     state.messages = state.messages.filter((m) => m.id !== msgId);
     renderChat(false);
-
-    sendBroadcast("del_msg", { id: msgId });
 
     const { error } = await supabaseClient
       .from("messages")
